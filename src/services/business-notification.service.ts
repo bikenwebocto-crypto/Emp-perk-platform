@@ -6,6 +6,7 @@ import {
 } from './notification.service'
 import type { NotificationType } from '@/types/notification'
 import type { NotificationChannel, NotificationPriority } from '@prisma/client'
+import { c09AccessPaused, c10AccessRestored, c11AccountSuspended, c12CancellationConfirmed } from '@/emails/templates'
 
 export interface BusinessNotificationTemplate {
   type: NotificationType
@@ -201,8 +202,9 @@ export async function notifyCompanyStatusChange(params: {
       priority: 'HIGH',
       ...base,
       channels: channels('IN_APP', 'PUSH', 'EMAIL'),
-      actionUrl: '/login',
-      actionLabel: 'Sign in',
+      actionUrl: '/company',
+      actionLabel: 'Open your dashboard',
+      email: c10AccessRestored({ companyName, date: new Date() }),
     })
   }
   if (status === 'PAUSED') {
@@ -214,6 +216,7 @@ export async function notifyCompanyStatusChange(params: {
       ...base,
       channels: channels('IN_APP', 'PUSH', 'EMAIL'),
       emailDetail,
+      email: c09AccessPaused({ companyName, reason: reason || 'Please contact support for details.', date: new Date() }),
     })
   }
   if (status === 'SUSPENDED') {
@@ -225,6 +228,20 @@ export async function notifyCompanyStatusChange(params: {
       ...base,
       channels: channels('IN_APP', 'PUSH', 'EMAIL'),
       emailDetail,
+      email: c11AccountSuspended({ companyName, reason: reason || 'Please contact support for details.', date: new Date() }),
+    })
+  }
+  if (status === 'CANCELLED') {
+    const accessEndDate = new Date()
+    const readOnlyEndDate = new Date(accessEndDate.getTime() + 30 * 24 * 60 * 60 * 1000)
+    return publishBusinessToCompanyAdmins(companyId, {
+      type: 'COMPANY_DISABLED',
+      title: `Cancellation confirmed: ${companyName}`,
+      message: 'Your company subscription has been cancelled. Download your data before read-only access ends.',
+      priority: 'HIGH',
+      ...base,
+      channels: channels('IN_APP', 'EMAIL'),
+      email: c12CancellationConfirmed({ companyName, accessEndDate, readOnlyEndDate }),
     })
   }
   return null

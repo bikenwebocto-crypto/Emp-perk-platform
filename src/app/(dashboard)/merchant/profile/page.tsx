@@ -17,6 +17,7 @@ import type { UploadImageOptions } from '@/lib/upload/image'
 import { BusinessOverview } from '@/components/shared/business-overview'
 import { SocialLinksInput } from '@/components/shared/social-links-input'
 import { ChangePasswordCard } from '@/components/shared/change-password-card'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import {
   useMerchantChangeRequests,
   RequestedHint,
@@ -138,6 +139,36 @@ export default function MerchantProfilePage() {
   const [form, setForm] = useState<Partial<MerchantProfile> | null>(null)
   const [changeReason, setChangeReason] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [deactivationOpen, setDeactivationOpen] = useState(false)
+  const [deactivationReason, setDeactivationReason] = useState('')
+  const { data: deactivationData } = useQuery({
+    queryKey: ['merchant-deactivation-request'],
+    queryFn: async () => {
+      const res = await fetch('/api/merchant/deactivation-request')
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to load deactivation request')
+      return json.data as { status: string; createdAt: string; reviewNote?: string | null } | null
+    },
+  })
+  const requestDeactivation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch('/api/merchant/deactivation-request', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: deactivationReason }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to request deactivation')
+      return json
+    },
+    onSuccess: async (json) => {
+      await queryClient.invalidateQueries({ queryKey: ['merchant-deactivation-request'] })
+      setDeactivationOpen(false)
+      setDeactivationReason('')
+      showToast({ type: 'success', title: 'Deactivation requested', description: 'We emailed you a confirmation. An admin must approve the request before your account is deactivated.' })
+      showEmailWarnings(json)
+    },
+    onError: (e: Error) => showToast({ type: 'error', title: 'Request failed', description: e.message }),
+  })
 
   // Deferred upload state — stores File objects until Save is clicked
   const [pendingLogoFile, setPendingLogoFile] = useState<DeferredFile | null>(null)
@@ -608,6 +639,36 @@ export default function MerchantProfilePage() {
 
       {/* ─── Password ─── */}
       <ChangePasswordCard />
+
+      <section className="rounded-xl border border-destructive/30 bg-destructive/5 p-6">
+        <h3 className="text-lg font-semibold">Deactivate account</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Request to leave Perks &amp; More. Your account remains active until an administrator approves the request.
+        </p>
+        {deactivationData?.status === 'PENDING' ? (
+          <p className="mt-3 text-sm font-medium text-amber-700">Your deactivation request is awaiting review.</p>
+        ) : profile.status === 'ARCHIVED' ? (
+          <p className="mt-3 text-sm font-medium text-muted-foreground">This account has been deactivated.</p>
+        ) : (
+          <Button className="mt-4" variant="destructive" type="button" onClick={() => setDeactivationOpen(true)}>
+            Deactivate account
+          </Button>
+        )}
+      </section>
+
+      <ConfirmDialog
+        open={deactivationOpen}
+        title="Request account deactivation?"
+        message="An administrator will review your request. Your account and offers stay active until it is approved."
+        confirmLabel="Request deactivation"
+        loading={requestDeactivation.isPending}
+        onCancel={() => setDeactivationOpen(false)}
+        onConfirm={() => requestDeactivation.mutate()}
+      >
+        <label className="block text-sm font-medium" htmlFor="deactivation-reason">Reason (optional)</label>
+        <textarea id="deactivation-reason" value={deactivationReason} onChange={(e) => setDeactivationReason(e.target.value)} rows={3}
+          className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm" placeholder="Tell us why you are leaving" />
+      </ConfirmDialog>
     </div>
   )
 }

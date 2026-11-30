@@ -187,6 +187,7 @@ const liveOffers = (liveData?.data ?? []).filter((o: any) => o.status === 'LIVE'
           )}
           {o.status === 'LIVE' && !pendingReplacement && (
             <>
+              <Button variant="outline" size="sm" asChild className="h-8"><Link href={`/merchant/offers/${o.id}/replace`} onClick={(e) => e.stopPropagation()}>Replace</Link></Button>
               <Button variant="outline" size="sm" asChild className="h-8 border-purple-200 text-purple-700 hover:bg-purple-50 hover:text-purple-800 dark:border-purple-800 dark:text-purple-400 dark:hover:bg-purple-950/50">
                 <Link href={`/merchant/offers/${o.id}/duplicate`} onClick={(e) => e.stopPropagation()} title="Duplicate offer">
                   <Copy className="h-3.5 w-3.5" />
@@ -207,6 +208,7 @@ const liveOffers = (liveData?.data ?? []).filter((o: any) => o.status === 'LIVE'
           )}
           {o.status === 'LIVE' && pendingReplacement && (
             <>
+              <Button variant="outline" size="sm" asChild className="h-8"><Link href={`/merchant/offers/${o.id}/replace`} onClick={(e) => e.stopPropagation()}>Replace</Link></Button>
               <Button variant="outline" size="sm" asChild className="h-8 border-purple-200 text-purple-700 hover:bg-purple-50 hover:text-purple-800 dark:border-purple-800 dark:text-purple-400 dark:hover:bg-purple-950/50">
                 <Link href={`/merchant/offers/${o.id}/duplicate`} onClick={(e) => e.stopPropagation()} title="Duplicate offer">
                   <Copy className="h-3.5 w-3.5" />

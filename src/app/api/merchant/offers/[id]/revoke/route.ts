@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { getMerchantFromSession } from '@/lib/merchant-session'
+import { isEvergreenOffer } from '@/lib/offers/evergreen';
 import { createAuditLog } from '@/services/audit-log.service';
 import * as mail from '@/emails/templates/merchant';
 import { merchantEmailBase } from '@/lib/merchant-emails';
@@ -62,8 +63,11 @@ export async function POST(
     if (offer.status !== "LIVE") {
       return badRequest("Only live offers can be revoked");
     }
-    if (offer.isForever) {
-      return badRequest("Evergreen offers can't be ended. Replace it with a new offer instead.");
+    // Evergreen = isForever flag, open-ended (null endDate) or a >=1-year range.
+    // Checking only the flag let open-ended / long-range Evergreens be stopped.
+    // Only Flash offers may be ended early by the merchant.
+    if (isEvergreenOffer(offer) || !offer.isFlash) {
+      return badRequest("Evergreen offers can't be stopped. Replace it with a new Evergreen offer instead.");
     }
     console.log(`Revoking offer ${id} for merchant ${merchant.id} by user ${user?.id ?? 'unknown'}`);
     await prisma.$transaction(async (tx) => {

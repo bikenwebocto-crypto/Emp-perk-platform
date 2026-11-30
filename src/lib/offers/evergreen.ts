@@ -101,21 +101,17 @@ export function validateMerchantForeverOfferPolicy({
       !hasEnded(offer.endDate, now),
   );
 
-  if (isUpcomingForeverOffer) {
-    if (remainingHasForever) {
-      return "A live Forever offer already exists for this merchant. Only the current live Forever offer can be replaced.";
-    }
-  } else if (!remainingHasActiveForever) {
+  if (!isUpcomingForeverOffer && !remainingHasActiveForever) {
     if (hasLiveForeverOffer && !remainingHasForever) {
       return "A live Forever offer can only be replaced by another Forever offer.";
     }
     return EVERGREEN_REQUIRED_MESSAGE;
   }
 
-  if (remainingLiveOffers.length >= 5) {
-    return isUpcomingForeverOffer
-      ? "This merchant already has 5 live offers. The first Forever offer cannot be approved until a live offer is replaced or removed."
-      : "This merchant already has 5 live offers. Approval is blocked because the total live count would exceed 5.";
+  // Evergreen offers are branch-scoped. Do not let a merchant-wide offer cap
+  // prevent a merchant with many branches from having one Evergreen per branch.
+  if (!isUpcomingForeverOffer && remainingLiveOffers.length >= 5) {
+    return "This merchant already has 5 live offers. Approval is blocked because the total live count would exceed 5.";
   }
 
   return null;

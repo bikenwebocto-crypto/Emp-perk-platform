@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { emailService } from '@/lib/email/email'
 import { createAuditLog, type AuditLogInput } from '@/services/audit-log.service'
-import { renderCompanyAdminInvitationTemplate } from '@/emails/templates'
+import { c03WelcomeSetPassword } from '@/emails/templates'
 import { createInviteToken } from '@/lib/auth/invite-token'
 import { reportAuditAlert } from '@/lib/monitoring/audit-health'
 
@@ -47,13 +47,13 @@ export async function sendCompanyAdminInvitation(
     // Public sign-up is disabled, so the email carries a one-time set-password
     // link. sync-admin still links the Supabase user to this account by email.
     const loginUrl = `${getAppUrl()}/auth/invite?t=${encodeURIComponent(createInviteToken(params.adminId, params.email))}`
-    const html = renderCompanyAdminInvitationTemplate({
+    const welcome = c03WelcomeSetPassword({
       firstName: params.firstName,
       companyName: params.companyName,
-      email: params.email,
-      loginUrl,
+      loginEmail: params.email,
+      setPasswordUrl: loginUrl,
     })
-    const sent = await emailService.sendEmail({ to: params.email, subject: 'Welcome to Perks & More', html })
+    const sent = await emailService.sendEmail({ to: params.email, subject: welcome.subject, html: welcome.html })
     result = sent.success
       ? { success: true }
       : { success: false, error: String(sent.error ?? 'Email provider rejected the message') }

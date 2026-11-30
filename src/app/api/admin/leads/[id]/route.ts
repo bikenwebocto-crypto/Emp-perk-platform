@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/supabase/server';
 import { createAuditLog, fromCurrentUser } from '@/services/audit-log.service';
+import { emailService } from '@/lib/email/email';
+import { c02EnquiryNotTakenForward } from '@/emails/templates';
 
 // CONVERTED is set only by the merchant/company create routes.
 const patchLeadSchema = z.object({
@@ -110,6 +112,18 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     const lead = await prisma.lead.findUnique({ where: { id } });
+    if (status === 'REJECTED' && lead?.type === 'EMPLOYER') {
+      try {
+        const email = c02EnquiryNotTakenForward({
+          firstName: lead.firstName,
+          companyName: lead.companyName ?? 'your company',
+          reason: note || 'We are unable to take this enquiry forward at this time.',
+        })
+        await emailService.sendEmail({ to: lead.email, subject: email.subject, html: email.html })
+      } catch (error) {
+        console.error('Employer enquiry rejection email failed:', error)
+      }
+    }
     return NextResponse.json({ success: true, data: lead, message: `Lead marked ${status.toLowerCase()}` });
   } catch (error) {
     return internalError(error);

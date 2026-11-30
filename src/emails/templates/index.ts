@@ -18,6 +18,8 @@ export {
   renderCompanyAdminInvitationTemplate,
 } from './company-admin-invitation'
 
+export * from './company'
+
 export {
   renderDemoBookingReceivedTemplate,
 } from './demo-booking-received'

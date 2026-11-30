@@ -48,6 +48,7 @@ export async function GET(
         startDate: true,
         endDate: true,
         isForever: true,
+        isFlash: true,
 
         content: {
           select: {
@@ -114,6 +115,8 @@ export async function GET(
         offerType: offer.offerType,
         startDate: offer.startDate,
         endDate: offer.endDate,
+        isForever: offer.isForever,
+        isFlash: offer.isFlash,
 
         // Fields required by EditOfferModal / OfferForm
         description: offer.content?.description ?? "",

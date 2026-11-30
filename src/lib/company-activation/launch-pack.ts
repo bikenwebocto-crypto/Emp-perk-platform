@@ -8,6 +8,7 @@ import { prisma } from '@/lib/prisma'
 import { createAuditLog } from '@/services/audit-log.service'
 import { NotificationService } from '@/services/notification.service'
 import { emailWarningFor } from '@/services/business-notification.service'
+import { c05CompanyLive, c07InvoiceOverdue } from '@/emails/templates'
 
 export async function sendLaunchPack(companyId: string, profileId: string) {
   const company = await prisma.company.findUnique({
@@ -45,6 +46,7 @@ export async function sendLaunchPack(companyId: string, profileId: string) {
     referenceId: companyId,
     actionUrl: '/company',
     actionLabel: 'Open your dashboard',
+    email: c05CompanyLive({ companyName: company.name, liveDate: new Date() }),
   }
   const { email } = await NotificationService.publishDetailed(options)
   const emailWarning = emailWarningFor(email, options.title)
@@ -96,6 +98,11 @@ export async function sendBillingReminder(companyId: string, profileId: string) 
       channels: ['IN_APP', 'EMAIL'],
       referenceType: 'billing_reminder',
       referenceId: companyId,
+      email: c07InvoiceOverdue({
+        invoiceNumber: `Invoice for ${company.name}`,
+        amount: 'the outstanding balance',
+        dueDate: new Date(),
+      }),
     })
   }
 }

@@ -6,9 +6,9 @@ import { createAuditLog } from "@/services/audit-log.service";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { getEntityKindFromReferenceType } from "@/lib/action-queue-types";
 import { ensureOfferQRCode } from "@/lib/offer-qr";
-import { getEvergreenUncoveredBranches, resolveOfferBranches } from "@/lib/offers/channel.server";
-import { branchSelectionFromConfig, channelUsesBranches, evergreenCoverageApprovalMessage } from "@/lib/offers/channel";
-import { findLiveEvergreen, isEvergreenOffer, isEvergreenRange } from "@/lib/offers/evergreen";
+import { replaceOverlappingEvergreenBranches, resolveOfferBranches } from "@/lib/offers/channel.server";
+import { branchSelectionFromConfig, channelUsesBranches } from "@/lib/offers/channel";
+import { isEvergreenOffer, isEvergreenRange } from "@/lib/offers/evergreen";
 import * as mail from '@/emails/templates/merchant';
 import { merchantEmailBase } from '@/lib/merchant-emails';
 import { BUSINESS_NOTIFICATION_TEMPLATES, channels, publishBusinessNotification, publishBusinessToAdmins, publishBusinessToCompanyAdmins, publishBusinessToAllEmployees, collectEmailWarnings } from '@/services/business-notification.service';
@@ -343,31 +343,12 @@ export async function GET(
       },
     });
 
-    // For the approve popup: the LIVE Evergreen this approval would deactivate.
+    // Branch-scoped approvals do not deactivate a merchant-wide Evergreen.
     let liveEvergreen: { id: string; title: string } | null = null;
     const offerEntity = entity as any;
-    if (
-      isOfferQueue(queueItem.type) &&
-      offerEntity?.id &&
-      offerEntity?.merchantId &&
-      isEvergreenOffer(offerEntity)
-    ) {
-      const live = await prisma.merchantOffer.findMany({
-        where: {
-          merchantId: offerEntity.merchantId,
-          deletedAt: null,
-          status: "LIVE",
-          AND: [notEndedBy(new Date())],
-          id: { not: offerEntity.id },
-        },
-        select: { id: true, title: true, isForever: true, isFlash: true, startDate: true, endDate: true },
-      });
-      const found = findLiveEvergreen(live);
-      liveEvergreen = found ? { id: found.id, title: found.title } : null;
-    }
 
-    // For the approve popup: where this Evergreen will be valid, and which
-    // active in-store branches it would leave uncovered (approval is blocked then).
+    // For the approve popup: where this Evergreen will be valid. Other
+    // Evergreens may cover the remaining branches.
     let evergreenScope: {
       channel: string | null;
       allBranches: boolean;
@@ -379,12 +360,7 @@ export async function GET(
         channel: offerEntity.redemptionChannel ?? null,
         allBranches: !!offerEntity.redemptionAllBranches,
         branches: (offerEntity.redemptionBranches ?? []).map((b: { name: string }) => b.name),
-        uncovered: await getEvergreenUncoveredBranches(
-          prisma,
-          offerEntity.merchantId,
-          offerEntity,
-          offerEntity.redemption,
-        ),
+        uncovered: [],
       };
     }
 
@@ -726,21 +702,8 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
 
         let replacedEvergreen: { id: string; title: string } | null = null;
         await prisma.$transaction(async (tx) => {
-          // One LIVE Evergreen per merchant: approving a new Evergreen
-          // deactivates the current one in this same transaction.
           if (isEvergreenOffer(offer)) {
             await tx.$queryRaw`SELECT id FROM "merchants" WHERE id = ${offer.merchantId} FOR UPDATE`;
-            const live = await tx.merchantOffer.findMany({
-              where: {
-                merchantId: offer.merchantId,
-                deletedAt: null,
-                status: "LIVE",
-                AND: [notEndedBy(now)],
-                id: { not: offer.id },
-              },
-              select: { id: true, title: true, isForever: true, isFlash: true, startDate: true, endDate: true },
-            });
-            replacedEvergreen = findLiveEvergreen(live);
           }
 
           await validateMerchantOfferApproval(
@@ -753,26 +716,20 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
               endDate: offer.endDate,
             },
             {
-              isReplacement: !!replacedEvergreen,
-              replacementTargetId: replacedEvergreen?.id ?? null,
+              isReplacement: false,
+              replacementTargetId: null,
             },
           );
 
-          // One-perk rule: the Evergreen must cover every active in-store branch.
-          const uncovered = await getEvergreenUncoveredBranches(tx, offer.merchantId, offer, offer.redemption);
-          if (uncovered.length > 0) throw new Error(evergreenCoverageApprovalMessage(uncovered));
-
-          if (replacedEvergreen) {
-            await tx.merchantOffer.update({
-              where: { id: replacedEvergreen.id },
-              data: { status: "REPLACED" },
-            });
+          if (isEvergreenOffer(offer)) {
+            await replaceOverlappingEvergreenBranches(tx, offer.merchantId, offer);
+            // Do not report an offer-wide replacement: an older Evergreen may
+            // still be live for its remaining branches.
             await tx.offerReplacementRequest.updateMany({
               where: { newOfferId: offer.id, status: { in: ["PENDING", "AWAITING_APPROVAL"] } },
               data: { status: "APPROVED", adminId, reviewedAt: now },
             });
           }
-
           await tx.merchantOffer.update({
             where: { id: offer.id },
             data: {
@@ -912,6 +869,10 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
         const oldOfferId = meta.currentOfferId ?? newOffer.replacesOfferId;
 
         await prisma.$transaction(async (tx) => {
+          if (isEvergreenOffer(newOffer)) {
+            // Serialise the branch hand-off with every other Evergreen approval.
+            await tx.$queryRaw`SELECT id FROM "merchants" WHERE id = ${newOffer.merchantId} FOR UPDATE`;
+          }
           await validateMerchantOfferApproval(
             tx,
             newOffer.merchantId,
@@ -927,9 +888,9 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
             },
           );
 
-          // One-perk rule: a replacement Evergreen must cover every active in-store branch.
-          const uncovered = await getEvergreenUncoveredBranches(tx, newOffer.merchantId, newOffer, newOffer.redemption);
-          if (uncovered.length > 0) throw new Error(evergreenCoverageApprovalMessage(uncovered));
+          if (isEvergreenOffer(newOffer)) {
+            await replaceOverlappingEvergreenBranches(tx, newOffer.merchantId, newOffer);
+          }
 
           if (oldOfferId) {
             const previousOffer = await tx.merchantOffer.findFirst({
@@ -947,19 +908,17 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
                 ? "REPLACED"
                 : "ARCHIVED";
 
-            console.log(
-              `[OFFER_REPLACEMENT] Updating old offer (${oldOfferId}) status to ${nextOldStatus}`,
-            );
+            // Branch-scoped Evergreens were already reduced above. Marking the
+            // old offer replaced here would incorrectly hide its other branches.
+            if (!previousOffer || !isEvergreenOffer(previousOffer)) {
 
-            await tx.merchantOffer.update({
-              where: { id: oldOfferId },
-              data: {
-                status: nextOldStatus,
-              },
-            });
-            console.log(
-              `[OFFER_REPLACEMENT] ✅ Old offer saved as ${nextOldStatus}: ${oldOfferId}`,
-            );
+              console.log(
+                `[OFFER_REPLACEMENT] Updating old offer (${oldOfferId}) status to ${nextOldStatus}`,
+              );
+
+              await tx.merchantOffer.update({ where: { id: oldOfferId }, data: { status: nextOldStatus } });
+              console.log(`[OFFER_REPLACEMENT] ✅ Old offer saved as ${nextOldStatus}: ${oldOfferId}`);
+            }
           }
 
           await tx.merchantOffer.update({

@@ -7,6 +7,8 @@ import { parseLeadSubmission, readLeadBody, type LeadInput } from '@/lib/leads/p
 import { channels, publishBusinessToAdmins } from '@/services/business-notification.service';
 import { selectableCategoryWhere } from '@/lib/categories';
 import { isValidMerchantLeadCategory } from '@/lib/leads/category-options';
+import { emailService } from '@/lib/email/email';
+import { c01EnquiryReceived } from '@/emails/templates';
 
 const RATE_LIMIT = { limit: 10, windowMs: 10 * 60 * 1000 } as const;
 
@@ -171,6 +173,22 @@ export async function POST(request: NextRequest) {
         });
       } catch (error) {
         console.error('Lead admin notification failed:', error);
+      }
+    }
+
+    // C-01: confirm public employer enquiries directly to the submitted
+    // contact address. A delivery failure is intentionally best-effort: the
+    // lead has already been durably recorded above.
+    if (input.type === 'EMPLOYER') {
+      try {
+        const email = c01EnquiryReceived({
+          firstName: input.data.firstName,
+          companyName: input.data.companyName ?? 'your company',
+          submittedAt: new Date(),
+        })
+        await emailService.sendEmail({ to: input.email, subject: email.subject, html: email.html })
+      } catch (error) {
+        console.error('Employer enquiry acknowledgement email failed:', error)
       }
     }
 

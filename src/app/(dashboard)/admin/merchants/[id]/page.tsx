@@ -18,6 +18,7 @@ import { StoreMap } from '@/components/shared/store-map'
 import { useMerchantById, useMerchantOffers, useDeleteMerchant } from '@/hooks/queries/use-merchants'
 import { useAdminMerchantStoreMap } from '@/hooks/queries/use-store-map'
 import { showToast } from '@/hooks/use-toast'
+import { showEmailWarnings } from '@/lib/email-warnings.client'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { EditOfferModal } from "@/features/merchant/offers/components/edit-offer-modal"
 import type { ColumnDef } from '@/types'
@@ -39,6 +40,9 @@ export default function MerchantDetailPage({ params }: { params: Promise<{ id: s
   const [selectedOffer, setSelectedOffer] = useState<any | null>(null)  
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteReason, setDeleteReason] = useState('')
+  const [revokeOffer, setRevokeOffer] = useState<any | null>(null)
+  const [revokeReason, setRevokeReason] = useState('')
+  const [revoking, setRevoking] = useState(false)
   const deleteMerchant = useDeleteMerchant()
 
   const handleDelete = useCallback(() => {
@@ -66,7 +70,31 @@ export default function MerchantDetailPage({ params }: { params: Promise<{ id: s
     data: offersRes,
     isLoading: offersLoading,
     error: offersError,
+    refetch: refetchOffers,
   } = useMerchantOffers(id)
+
+  const handleRevoke = async () => {
+    if (!revokeReason.trim()) {
+      showToast({ type: 'error', title: 'Reason required', description: 'Please provide a reason for revoking the offer.' })
+      return
+    }
+    setRevoking(true)
+    try {
+      const res = await fetch(`/api/admin/merchants/${id}/offers/${revokeOffer.id}/revoke`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: revokeReason.trim() }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to revoke offer')
+      showToast({ type: 'success', title: 'Offer revoked' })
+      showEmailWarnings(json)
+      setRevokeOffer(null)
+      setRevokeReason('')
+      await refetchOffers()
+    } catch (error) {
+      showToast({ type: 'error', title: 'Revoke failed', description: error instanceof Error ? error.message : 'Please try again.' })
+    } finally { setRevoking(false) }
+  }
 
   const { data: storeBranches = [], isLoading: storeLoading } = useAdminMerchantStoreMap(id)
 
@@ -196,7 +224,7 @@ const handleEditOffer = (offer: any) => {
   header: "Actions",
   align: "center",
   render: (o: any) => (
-    <Button
+    <div className="flex justify-center gap-2"><Button
       type="button"
       variant="outline"
       size="sm"
@@ -208,6 +236,9 @@ const handleEditOffer = (offer: any) => {
       <Pencil className="mr-1 h-4 w-4" />
       Edit
     </Button>
+    {o.status === 'LIVE' && (
+      <Button type="button" variant="destructive" size="sm" onClick={(e) => { e.stopPropagation(); setRevokeOffer(o) }}>Revoke</Button>
+    )}</div>
   ),
 },
 ]
@@ -463,6 +494,10 @@ const handleEditOffer = (offer: any) => {
         />
       )}
 
+      <ConfirmDialog open={!!revokeOffer} title="Revoke offer" message={`Revoke ${revokeOffer?.title ?? 'this offer'} and notify the merchant?`} confirmLabel="Revoke" loading={revoking} onConfirm={handleRevoke} onCancel={() => { if (!revoking) { setRevokeOffer(null); setRevokeReason('') } }}>
+        <label className="text-sm font-medium" htmlFor="revoke-reason">Reason for revocation *</label>
+        <textarea id="revoke-reason" className="mt-2 flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm" value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} disabled={revoking} />
+      </ConfirmDialog>
       <ConfirmDialog
         open={confirmDelete}
         title="Delete Merchant"
@@ -500,4 +535,4 @@ const handleEditOffer = (offer: any) => {
       />
     </div>
   )
-}		
+}

@@ -1,0 +1,93 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Hourly EventBridge Scheduler invocation for Perks & More merchant emails.
+
+Parameters:
+  MerchantEmailCronUrl:
+    Type: String
+    Description: HTTPS URL for /api/cron/merchant-email-reminders on the deployed application.
+  CronSecretArn:
+    Type: String
+    Description: ARN of the Secrets Manager secret containing either CRON_SECRET or a JSON CRON_SECRET property.
+  LambdaCodeBucket:
+    Type: String
+    Description: S3 bucket holding the packaged Lambda artifact. Deployment is an authorized AWS operation.
+  LambdaCodeKey:
+    Type: String
+    Description: S3 key for a zip containing index.cjs.
+
+Resources:
+  MerchantEmailSchedulerLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: scheduler-secret-and-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: '*'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref CronSecretArn
+
+  MerchantEmailSchedulerLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs20.x
+      Handler: index.handler
+      Role: !GetAtt MerchantEmailSchedulerLambdaRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          MERCHANT_EMAIL_CRON_URL: !Ref MerchantEmailCronUrl
+          CRON_SECRET_ARN: !Ref CronSecretArn
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+
+  EventBridgeSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-merchant-email-scheduler
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt MerchantEmailSchedulerLambda.Arn
+
+  MerchantEmailHourlySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Runs merchant scheduled-email eligibility checks every hour.
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      ScheduleExpression: cron(0 * * * ? *)
+      ScheduleExpressionTimezone: Europe/Nicosia
+      State: ENABLED
+      Target:
+        Arn: !GetAtt MerchantEmailSchedulerLambda.Arn
+        RoleArn: !GetAtt EventBridgeSchedulerRole.Arn
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 3600
+          MaximumRetryAttempts: 2
+
+Outputs:
+  MerchantEmailSchedulerLambdaArn:
+    Value: !GetAtt MerchantEmailSchedulerLambda.Arn
+  MerchantEmailScheduleName:
+    Value: !Ref MerchantEmailHourlySchedule

@@ -30,6 +30,21 @@ describe('Evergreen branch coverage (one-perk rule)', () => {
     expect(isBranchCovered(cov, store('b'))).toBe(false)
   })
 
+  it('combines the scopes of multiple live Evergreens', () => {
+    const first = coverageFromRedemption('o1', {
+      redemptionType: 'VIRTUAL_CARD_AUTO_VERIFY',
+      configuration: { channel: 'IN_STORE', allBranches: false, branchIds: ['a'] },
+    })
+    const second = coverageFromRedemption('o2', {
+      redemptionType: 'VIRTUAL_CARD_AUTO_VERIFY',
+      configuration: { channel: 'IN_STORE', allBranches: false, branchIds: ['b'] },
+    })
+    const combined = { ...first, offers: [first, second] }
+    expect(isBranchCovered(combined, store('a'))).toBe(true)
+    expect(isBranchCovered(combined, store('b'))).toBe(true)
+    expect(isBranchCovered(combined, store('c'))).toBe(false)
+  })
+
   it('online-type branches are covered by any live Evergreen', () => {
     const cov = coverageFromRedemption('o1', {
       redemptionType: 'VIRTUAL_CARD_AUTO_VERIFY',

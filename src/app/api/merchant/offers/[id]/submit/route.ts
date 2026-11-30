@@ -7,13 +7,12 @@ import {
   branchSelectionFromConfig,
   channelRedemptionType,
   channelRedemptionTypes,
-  EVERGREEN_COVERAGE_CODE,
   MISSING_BRANCHES_CODE,
   parseBranchSelection,
   withBranchSelection,
   withChannelDetails,
 } from "@/lib/offers/channel";
-import { evergreenCoverageError, requiredBranchesError, validateBranchSelection } from "@/lib/offers/channel.server";
+import { requiredBranchesError, validateBranchSelection } from "@/lib/offers/channel.server";
 import { getMerchantFromSession } from "@/lib/merchant-session";
 import { createAuditLog } from "@/services/audit-log.service";
 import { validateFlashWindow } from "@/lib/offers/flash";
@@ -27,14 +26,8 @@ import {
 } from "@/lib/offers/flat-discount";
 import {
   EVERGREEN_LIVE_MESSAGE,
-  EVERGREEN_REPLACE_CONFIRM_CODE,
-  EVERGREEN_REPLACE_CONFIRM_MESSAGE,
   EvergreenActivationError,
   assertEvergreenActivationAllowed,
-  findLiveEvergreen,
-  findPendingEvergreen,
-  evergreenPendingMessage,
-  EVERGREEN_PENDING_CODE,
   isEvergreenOffer,
   isEvergreenRange,
   shouldAutoActivateEvergreen,
@@ -646,42 +639,9 @@ export async function POST(
       startDate: body.startDate ?? offer.startDate,
       endDate: body.endDate ?? offer.endDate,
     });
-    // One pending replacement: a second Evergreen can't be queued while one
-    // is already awaiting admin approval.
-    const pendingEvergreen =
-      qcResult.passed && upcomingIsEvergreen
-        ? await findPendingEvergreen(prisma, offer.merchant.id, offer.id)
-        : null;
-    if (pendingEvergreen) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: EVERGREEN_PENDING_CODE,
-            message: evergreenPendingMessage(pendingEvergreen.title),
-            pendingOffer: pendingEvergreen,
-          },
-        },
-        { status: 409 },
-      );
-    }
-    const currentEvergreen =
-      qcResult.passed && upcomingIsEvergreen && !offer.replacesOfferId
-        ? findLiveEvergreen(liveOffers, offer.id)
-        : null;
-    if (currentEvergreen && !body.confirmReplaceEvergreen) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: EVERGREEN_REPLACE_CONFIRM_CODE,
-            message: EVERGREEN_REPLACE_CONFIRM_MESSAGE,
-            currentOffer: { id: currentEvergreen.id, title: currentEvergreen.title },
-          },
-        },
-        { status: 409 },
-      );
-    }
+    // Multiple branch-scoped Evergreens may be submitted concurrently. Any
+    // overlap is resolved atomically by the approval transaction.
+    const currentEvergreen = null;
 
     const evergreenError = validateMerchantForeverOfferPolicy({
       liveOffers,
@@ -692,39 +652,14 @@ export async function POST(
         isForever: effectiveForeverValue,
         isFlash: body.isFlash ?? offer.isFlash,
       },
-      isReplacement: !!offer.replacesOfferId || !!currentEvergreen,
-      replacementTargetId: offer.replacesOfferId ?? currentEvergreen?.id ?? null,
+      isReplacement: !!offer.replacesOfferId,
+      replacementTargetId: offer.replacesOfferId ?? null,
     });
 
     if (qcResult.passed && evergreenError) {
       return badRequest(evergreenError);
     }
 
-    // One-perk rule: an Evergreen (new or replacement) must cover every active
-    // in-store branch, since a branch with no live Evergreen is hidden from the app.
-    const coverageError = await evergreenCoverageError(
-      prisma,
-      offer.merchantId,
-      {
-        id: offer.id,
-        isForever: effectiveForeverValue,
-        isFlash: body.isFlash ?? offer.isFlash,
-        startDate: body.startDate ?? offer.startDate,
-        endDate: body.endDate ?? offer.endDate,
-      },
-      branchSelection.value
-        ? {
-            redemptionType: channelRedemptionType(branchSelection.value.channel),
-            configuration: withBranchSelection({}, branchSelection.value),
-          }
-        : offer.redemption,
-    );
-    if (coverageError) {
-      return NextResponse.json(
-        { success: false, error: { code: EVERGREEN_COVERAGE_CODE, message: coverageError, field: "branches" } },
-        { status: 400 },
-      );
-    }
 
     // ── Step 1: persist the record. Nothing here is optional — if this
     // fails, the client correctly gets an error.

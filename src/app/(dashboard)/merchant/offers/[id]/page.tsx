@@ -267,6 +267,9 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
             )}
             {offer.status === 'LIVE' && (
               <>
+                <Link href={`/merchant/offers/${offer.id}/replace`}>
+                  <Button size="sm" className="gap-1.5"><RefreshCw className="h-4 w-4" /> Replace offer</Button>
+                </Link>
                 <Link href={`/merchant/offers/${offer.id}/duplicate`}>
                   <Button size="sm" variant="outline" className="gap-1.5">
                     <Copy className="h-4 w-4" /> Duplicate

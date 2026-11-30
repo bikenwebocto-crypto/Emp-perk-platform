@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { createAuditLog } from '@/services/audit-log.service'
 import { getCompanyAdmin, handleApiError } from '../../helpers'
 import { mergeSocialLinks, validateSocialLinks } from '@/lib/social-links'
+import { emailService } from '@/lib/email/email'
+import { c17EmailDomainChanged } from '@/emails/templates'
 
 // GET /api/company/settings/profile
 // Returns the logged-in company admin's own company profile + billing.
@@ -90,6 +92,22 @@ export async function PATCH(request: NextRequest) {
 
       return result
     })
+
+    if (approvedDomain !== undefined && updated.approvedDomain !== company.approvedDomain) {
+      const account = companyAdmin.accountId
+        ? await prisma.account.findUnique({ where: { authUserId: companyAdmin.accountId }, select: { email: true } })
+        : null
+      if (account?.email && updated.approvedDomain) {
+        const email = c17EmailDomainChanged({
+          firstName: companyAdmin.firstName,
+          companyName: updated.name,
+          domain: updated.approvedDomain,
+          date: new Date(),
+        })
+        const sent = await emailService.sendEmail({ to: account.email, subject: email.subject, html: email.html })
+        if (!sent.success) console.error('Approved-domain change email failed:', sent.error)
+      }
+    }
 
     return NextResponse.json({ success: true, data: updated })
   } catch (error) {

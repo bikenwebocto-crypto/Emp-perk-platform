@@ -195,6 +195,71 @@ export async function evergreenCoverageError(
   return evergreenCoverageMessage(uncovered, channel);
 }
 
+/**
+ * Gives an approved Evergreen exclusive ownership of its selected physical
+ * branches. Existing live Evergreens keep every branch that is not being
+ * taken; an all-branches scope is therefore materialised as an explicit list
+ * when only part of it is replaced. Call inside the merchant-row transaction.
+ */
+export async function replaceOverlappingEvergreenBranches(
+  tx: Prisma.TransactionClient,
+  merchantId: string,
+  incoming: {
+    id: string;
+    isForever?: boolean | null;
+    isFlash?: boolean | null;
+    startDate: Date | string;
+    endDate: Date | string | null;
+    redemption?: { redemptionType?: string | null; configuration?: unknown } | null;
+  },
+): Promise<{ id: string; title: string }[]> {
+  if (!isEvergreenOffer(incoming)) return [];
+  const incomingSelection = branchSelectionFromConfig(
+    incoming.redemption?.redemptionType,
+    incoming.redemption?.configuration,
+  );
+  if (!channelUsesBranches(incomingSelection.channel)) return [];
+  const activeBranches = await tx.merchantBranch.findMany({
+    where: activeInStoreBranchWhere(merchantId),
+    select: { id: true },
+  });
+  const incomingIds = new Set(
+    incomingSelection.allBranches ? activeBranches.map((branch) => branch.id) : incomingSelection.branchIds,
+  );
+  if (incomingIds.size === 0) return [];
+
+  const live = await tx.merchantOffer.findMany({
+    where: { merchantId, deletedAt: null, status: 'LIVE', id: { not: incoming.id }, AND: [notEndedBy(new Date())] },
+    select: {
+      id: true, title: true, isForever: true, isFlash: true, startDate: true, endDate: true,
+      redemption: { select: { id: true, redemptionType: true, configuration: true } },
+    },
+  });
+  const changed: { id: string; title: string }[] = [];
+  for (const offer of live) {
+    if (!isEvergreenOffer(offer)) continue;
+    const selection = branchSelectionFromConfig(offer.redemption?.redemptionType, offer.redemption?.configuration);
+    if (!offer.redemption || !channelUsesBranches(selection.channel)) continue;
+    const currentIds = new Set(selection.allBranches ? activeBranches.map((branch) => branch.id) : selection.branchIds);
+    const remaining = [...currentIds].filter((id) => !incomingIds.has(id));
+    if (remaining.length === currentIds.size) continue;
+    changed.push({ id: offer.id, title: offer.title });
+    if (remaining.length === 0) {
+      await tx.merchantOffer.update({ where: { id: offer.id }, data: { status: 'REPLACED' } });
+    } else {
+      const configuration = withChannelDetails(withBranchSelection(
+        (offer.redemption.configuration ?? {}) as Record<string, unknown>,
+        { ...selection, allBranches: false, branchIds: remaining },
+      ));
+      await tx.offerRedemption.update({
+        where: { id: offer.redemption.id },
+        data: { configuration: configuration as Prisma.InputJsonValue },
+      });
+    }
+  }
+  return changed;
+}
+
 export type EvergreenBranchLinkChoice = "LINK" | "LATER";
 
 export type EvergreenBranchLinkResult =

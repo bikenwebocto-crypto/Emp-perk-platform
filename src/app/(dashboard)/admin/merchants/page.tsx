@@ -1,5 +1,6 @@
 'use client'
 import { useState, useMemo, useCallback, useEffect } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { Plus, Package, Activity, FileText } from 'lucide-react'
@@ -26,7 +27,10 @@ import {
   usePauseMerchant,
 } from '@/hooks/queries/use-merchants'
 import { useTablePagination } from '@/hooks/use-table-pagination'
+import { useTableSort } from '@/hooks/use-table-sort'
+import { SortableTh } from '@/components/shared/sortable-th'
 import { showToast } from '@/hooks/use-toast'
+import { showEmailWarnings } from '@/lib/email-warnings.client'
 import type {
   MerchantDashboardFilters,
   MerchantHealth,
@@ -36,6 +40,7 @@ import type {
 
 type TabKey = 'all' | 'pending'
 type ConfirmAction = 'suspend' | 'reject' | 'delete' | 'pause' | 'resume' | 'activate'
+type DeactivationRequest = { id: string; reason: string | null; status: string; createdAt: string; reviewedAt: string | null; merchant: { businessName: string; account?: { email?: string | null } | null } }
 const REASON_REQUIRED: ConfirmAction[] = ['suspend', 'pause', 'delete']
 
 const TABS: { key: TabKey; label: string; icon: any }[] = [
@@ -46,6 +51,7 @@ const TABS: { key: TabKey; label: string; icon: any }[] = [
 
 
 export default function MerchantsPage() {
+  const queryClient = useQueryClient()
   const router = useRouter()
   const navigateToMerchant = useCallback((id: string) => router.push(`/admin/merchants/${id}`), [router])
   
@@ -122,6 +128,32 @@ export default function MerchantsPage() {
   const suspendMutation = useSuspendMerchant()
   const activateMutation = useActivateMerchant()
   const pauseMutation = usePauseMerchant()
+  const { data: deactivationRequests, isLoading: deactivationLoading, isError: deactivationError } = useQuery({
+    queryKey: ['admin-merchant-deactivation-requests'],
+    queryFn: async () => {
+      const res = await fetch('/api/admin/merchant-deactivation-requests')
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to load deactivation requests')
+      return json.data as DeactivationRequest[]
+    },
+  })
+  const reviewDeactivation = useMutation({
+    mutationFn: async ({ id, decision }: { id: string; decision: 'APPROVED' | 'REJECTED' }) => {
+      const res = await fetch(`/api/admin/merchant-deactivation-requests/${id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Unable to review deactivation request')
+      return json
+    },
+    onSuccess: async (json) => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-merchant-deactivation-requests'] })
+      await queryClient.invalidateQueries({ queryKey: ['merchants'] })
+      showToast({ type: 'success', title: 'Deactivation request reviewed' })
+      showEmailWarnings(json)
+    },
+    onError: (err: Error) => showToast({ type: 'error', title: 'Review failed', description: err.message }),
+  })
 
   // ----- Derived data -----
   const dashboardRows = dashboardData?.data ?? []
@@ -151,7 +183,16 @@ export default function MerchantsPage() {
   }, [dashboardRows])
 
   // Pending tab badge count
-  const pendingCount = summary?.pendingApproval ?? pendingMerchants.length
+  const applicationCount = summary?.pendingApproval ?? pendingMerchants.length
+  const pendingDeactivations = deactivationRequests?.filter((request) => request.status === 'PENDING').length ?? 0
+  const pendingCount = applicationCount + pendingDeactivations
+  const { sorted: sortedDeactivations, sortKey: deactivationSortKey, sortDir: deactivationSortDir, toggleSort: sortDeactivations } = useTableSort(deactivationRequests ?? [], {
+    reason: (row) => row.reason,
+    merchant: (row) => row.merchant.businessName,
+    status: (row) => row.status,
+    requested: (row) => row.createdAt,
+    reviewed: (row) => row.reviewedAt,
+  })
 
   // ----- Handlers -----
   const clearAllFilters = useCallback(() => {
@@ -501,7 +542,41 @@ export default function MerchantsPage() {
         </div>
       ) : (
         /* ===== Pending tab (preserve existing behavior) ===== */
-        <div className="space-y-3">
+        <div className="space-y-6">
+          <section className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+            <h2 className="font-semibold">Account deactivation requests ({pendingDeactivations} pending)</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Approval immediately deactivates the merchant and sends the outcome email.</p>
+            {deactivationLoading ? <Skeleton className="mt-3 h-24 w-full" /> : deactivationError ? (
+              <p className="mt-3 text-sm text-destructive">Unable to load deactivation requests.</p>
+            ) : !deactivationRequests?.length ? (
+              <p className="mt-3 text-sm text-muted-foreground">No deactivation requests.</p>
+            ) : (
+              <div className="mt-3 overflow-x-auto rounded-lg border bg-background">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b bg-muted/50"><tr>
+                    {([['reason', 'Reason'], ['merchant', 'Merchant'], ['status', 'Status'], ['requested', 'Requested'], ['reviewed', 'Reviewed']] as const).map(([key, label]) => (
+                      <SortableTh key={key} label={label} sortKey={key} activeKey={deactivationSortKey} dir={deactivationSortDir} onSort={sortDeactivations} className="px-3 py-3" />
+                    ))}
+                    <th className="px-3 py-3">Actions</th>
+                  </tr></thead>
+                  <tbody>{sortedDeactivations.map((request) => (
+                    <tr key={request.id} className="border-b last:border-0">
+                      <td className="max-w-xs whitespace-pre-wrap break-words px-3 py-3">{request.reason || 'No reason provided'}</td>
+                      <td className="px-3 py-3"><p className="font-medium">{request.merchant.businessName}</p><p className="text-muted-foreground">{request.merchant.account?.email ?? 'No account email'}</p></td>
+                      <td className="px-3 py-3">{request.status.charAt(0) + request.status.slice(1).toLowerCase()}</td>
+                      <td className="whitespace-nowrap px-3 py-3">{new Date(request.createdAt).toLocaleDateString()}</td>
+                      <td className="whitespace-nowrap px-3 py-3">{request.reviewedAt ? new Date(request.reviewedAt).toLocaleDateString() : '—'}</td>
+                      <td className="px-3 py-3">{request.status === 'PENDING' ? <div className="flex gap-2">
+                        <Button size="sm" variant="outline" disabled={reviewDeactivation.isPending} onClick={() => reviewDeactivation.mutate({ id: request.id, decision: 'REJECTED' })}>Reject</Button>
+                        <Button size="sm" variant="destructive" disabled={reviewDeactivation.isPending} onClick={() => reviewDeactivation.mutate({ id: request.id, decision: 'APPROVED' })}>Approve & deactivate</Button>
+                      </div> : '—'}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+          </section>
+          <h2 className="font-semibold">Merchant applications ({applicationCount})</h2>
           {pendingLoading ? (
             <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-24 w-full" />)}</div>
           ) : (

@@ -81,3 +81,12 @@ COPY --from=builder /app/public ./public
 EXPOSE 3000
 
 CMD ["node", "server.js"]
+
+# Build with --target scheduler to run a separate scheduler container.
+FROM node:20-alpine AS scheduler
+WORKDIR /app
+COPY scripts/scheduler-worker.mjs ./scheduler-worker.mjs
+CMD ["node", "scheduler-worker.mjs"]
+
+# Preserve the web application as the default build target.
+FROM runner AS production

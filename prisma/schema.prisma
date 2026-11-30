@@ -365,6 +365,24 @@ enum DeactivationRequestStatus {
   CANCELLED
 }
 
+/// Merchant requests are reviewed by an admin before sign-in is disabled.
+model MerchantDeactivationRequest {
+  id           String                    @id @default(uuid()) @db.Uuid
+  merchantId   String                    @db.Uuid
+  reason       String?
+  status       DeactivationRequestStatus @default(PENDING)
+  reviewedById String?                   @db.Uuid
+  reviewNote   String?
+  reviewedAt   DateTime?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  merchant     Merchant                  @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId, status])
+  @@index([status, createdAt])
+  @@map("merchant_deactivation_requests")
+}
+
 model EmployeeAddress {
   id         String @id @default(uuid()) @db.Uuid
   employeeId String @unique @db.Uuid
@@ -457,6 +475,7 @@ model Merchant {
   deletedById         String?                      @db.Uuid
   accountId           String?                      @db.Uuid
   actionQueueItems    ActionQueueItem[]
+  deactivationRequests MerchantDeactivationRequest[]
   audits              AuditLog[]                   @relation("MerchantAuditLogs")
   heroBanners         HeroBanner[]
   issues              IssueReport[]
@@ -1835,6 +1854,41 @@ model InviteTokenUse {
 
   @@index([kind, subjectId])
   @@map("invite_token_uses")
+}
+
+/// Durable idempotency and outcome ledger for scheduled notification work.
+/// One (emailId, subjectId, occurrence) tuple may be delivered only once.
+model ScheduledEmailDispatch {
+  id            String   @id @default(uuid()) @db.Uuid
+  emailId       String   @db.VarChar(32)
+  subjectId     String   @db.Uuid
+  occurrence    String   @db.VarChar(128)
+  status        String   @db.VarChar(20) @default("PROCESSING")
+  attempts      Int      @default(1)
+  lastError     String?
+  deliveredAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([emailId, subjectId, occurrence])
+  @@index([status, updatedAt])
+  @@map("scheduled_email_dispatches")
+}
+
+/// Durable execution log for the single merchant-email scheduler endpoint.
+model ScheduledEmailRun {
+  id          String   @id @default(uuid()) @db.Uuid
+  scheduler   String   @db.VarChar(100)
+  status      String   @db.VarChar(20) @default("RUNNING")
+  startedAt   DateTime @default(now())
+  finishedAt  DateTime?
+  attempted   Int      @default(0)
+  delivered   Int      @default(0)
+  failed      Int      @default(0)
+  details     Json?
+
+  @@index([scheduler, startedAt])
+  @@map("scheduled_email_runs")
 }
 
 /// Fixed-window counter backing src/lib/rate-limit.ts. Swappable for Redis by

@@ -27,9 +27,12 @@ export async function filterMerchantsWithActiveCategory(ids: string[]): Promise<
  * An Online-only Evergreen has no in-store scope, so it covers no physical branch.
  */
 export interface EvergreenCoverage {
+  /** Kept for compatibility with callers that display a representative offer. */
   offerId: string;
   allBranches: boolean;
   branchIds: Set<string>;
+  /** Every live evergreen scope for this merchant. */
+  offers?: EvergreenCoverage[];
 }
 
 /** Coverage from a stored offer's redemption row. No redemption row (legacy) → all branches. */
@@ -49,6 +52,7 @@ export function isBranchCovered(
   branch: { id: string; branchType?: string | null },
 ): boolean {
   if (!coverage) return false;
+  if (coverage.offers) return coverage.offers.some((scope) => isBranchCovered(scope, branch));
   if (!isPhysicalBranch(branch.branchType)) return true;
   return coverage.allBranches || coverage.branchIds.has(branch.id);
 }
@@ -85,8 +89,14 @@ export async function getEvergreenCoverage(
   });
   const map = new Map<string, EvergreenCoverage>();
   for (const o of offers) {
-    if (!isEvergreenOffer(o) || map.has(o.merchantId)) continue;
-    map.set(o.merchantId, coverageFromRedemption(o.id, o.redemption));
+    if (!isEvergreenOffer(o)) continue;
+    const scope = coverageFromRedemption(o.id, o.redemption);
+    const current = map.get(o.merchantId);
+    if (!current) {
+      map.set(o.merchantId, { ...scope, offers: [scope] });
+    } else {
+      current.offers!.push(scope);
+    }
   }
   return map;
 }

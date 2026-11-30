@@ -16,7 +16,12 @@ export const FLAT_DISCOUNT_MESSAGES = {
   minSpendNotPositive: "Minimum spend must be greater than zero.",
   minSpendNotGreater: "Minimum spend must be greater than the discount amount.",
   fullDiscount: "A 100% discount or greater is not permitted.",
+  belowMinimum: "Discount must be at least 10% of the minimum spend or €5.",
 } as const;
+
+/** Business rule: every offer must give at least 10% or €5 off. */
+export const MIN_DISCOUNT_PERCENT = 10;
+export const MIN_DISCOUNT_CENTS = 500;
 
 const MONEY_RE = /^\d+(\.\d{1,2})?$/;
 // Keep well inside Number.MAX_SAFE_INTEGER once converted to cents.
@@ -92,6 +97,9 @@ export function validateFlatDiscount(
     if (d.cents >= m.cents) {
       errors.minimumSpend = FLAT_DISCOUNT_MESSAGES.minSpendNotGreater;
       errors.discountValue = FLAT_DISCOUNT_MESSAGES.fullDiscount;
+    } else if (d.cents < MIN_DISCOUNT_CENTS && d.cents * 100 < m.cents * MIN_DISCOUNT_PERCENT) {
+      // Neither €5 nor 10% of the minimum spend.
+      errors.discountValue = FLAT_DISCOUNT_MESSAGES.belowMinimum;
     }
   }
 
@@ -100,7 +108,7 @@ export function validateFlatDiscount(
 
 // ── Percentage offers ────────────────────────────────────────────────────────
 
-export const PERCENT_MIN = 1;
+export const PERCENT_MIN = MIN_DISCOUNT_PERCENT; // 10% minimum-discount rule
 export const PERCENT_MAX = 90;
 
 export const PERCENT_DISCOUNT_MESSAGES = {

@@ -12,6 +12,7 @@ import {
   useChangePassword,
   useRequestCancellation,
   useCompanyProfile,
+  useExportCompanyData,
 } from '@/hooks/queries/use-company-settings'
 import { showToast } from '@/hooks/use-toast'
 import { PASSWORD_RULES, getPasswordError } from '@/lib/validation/credentials'
@@ -494,6 +495,44 @@ function ChangePasswordCard() {
 
 /* ================= danger zone ================= */
 
+function ExportDataCard() {
+  const exportData = useExportCompanyData()
+
+  const download = async () => {
+    try {
+      const body = await exportData.mutateAsync()
+      const blob = new Blob([JSON.stringify(body.data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `company-data-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      showToast({ type: 'success', title: 'Data exported' })
+    } catch (err: any) {
+      showToast({ type: 'error', title: 'Export failed', description: err?.message })
+    }
+  }
+
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-medium">Download all data</p>
+          <p className="text-xs text-muted-foreground">
+            Company details, billing, employees and recent redemptions as a JSON file.
+          </p>
+        </div>
+        <LoadingButton variant="outline" loading={exportData.isPending} onClick={download}>
+          Download
+        </LoadingButton>
+      </CardContent>
+    </Card>
+  )
+}
+
 function CancellationCard() {
   const requestCancel = useRequestCancellation()
   const [open, setOpen] = useState(false)
@@ -640,6 +679,10 @@ export default function CompanySettingsPage() {
         description="Use a strong password you don't use anywhere else. You'll stay signed in on this device."
       >
         <ChangePasswordCard />
+      </Section>
+
+      <Section title="Your data" description="Export a copy of your company's data.">
+        <ExportDataCard />
       </Section>
 
       <Section title="Danger zone" description="Actions that affect your whole company account.">

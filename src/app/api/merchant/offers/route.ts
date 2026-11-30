@@ -38,14 +38,8 @@ import {
 } from '@/lib/offers/flat-discount';
 import {
   EVERGREEN_LIVE_MESSAGE,
-  EVERGREEN_REPLACE_CONFIRM_CODE,
-  EVERGREEN_REPLACE_CONFIRM_MESSAGE,
   EvergreenActivationError,
   assertEvergreenActivationAllowed,
-  findLiveEvergreen,
-  findPendingEvergreen,
-  evergreenPendingMessage,
-  EVERGREEN_PENDING_CODE,
   isEvergreenOffer,
   isEvergreenRange,
   isForeverOffer,
@@ -749,7 +743,7 @@ export async function POST(request: NextRequest) {
     if (
       redemptionType === 'ONLINE_CODE' &&
       String(redemptionCode ?? '').trim() &&
-      (await isPromoCodeTakenByLiveOffer(String(redemptionCode)))
+      (await isPromoCodeTakenByLiveOffer(String(redemptionCode), replacesOfferId || undefined))
     ) {
       return badRequest(PROMO_CODE_TAKEN_MESSAGE, "redemptionCode");
     }
@@ -820,39 +814,9 @@ export async function POST(request: NextRequest) {
         startDate,
         endDate,
       });
-      // One pending replacement: a second Evergreen can't be queued while one
-      // is already awaiting admin approval.
-      const pendingEvergreen = upcomingIsEvergreen
-        ? await findPendingEvergreen(prisma, merchant.id, body.excludeId || null)
-        : null;
-      if (pendingEvergreen) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: {
-              code: EVERGREEN_PENDING_CODE,
-              message: evergreenPendingMessage(pendingEvergreen.title),
-              pendingOffer: pendingEvergreen,
-            },
-          },
-          { status: 409 },
-        );
-      }
-      const currentEvergreen =
-        upcomingIsEvergreen && !replacesOfferId ? findLiveEvergreen(liveOffers) : null;
-      if (currentEvergreen && !confirmReplaceEvergreen) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: {
-              code: EVERGREEN_REPLACE_CONFIRM_CODE,
-              message: EVERGREEN_REPLACE_CONFIRM_MESSAGE,
-              currentOffer: { id: currentEvergreen.id, title: currentEvergreen.title },
-            },
-          },
-          { status: 409 },
-        );
-      }
+      // Evergreens are branch-scoped; several may await approval or be live.
+      // Their overlapping branch ownership is resolved atomically on approval.
+      const currentEvergreen = null;
 
       const evergreenError = validateMerchantForeverOfferPolicy({
         liveOffers,
@@ -863,8 +827,8 @@ export async function POST(request: NextRequest) {
           isForever: computedIsForever,
           isFlash: !!isFlash,
         },
-        isReplacement: !!replacesOfferId || !!currentEvergreen,
-        replacementTargetId: replacesOfferId ?? currentEvergreen?.id ?? null,
+        isReplacement: !!replacesOfferId,
+        replacementTargetId: replacesOfferId ?? null,
       });
 
       if (evergreenError) {

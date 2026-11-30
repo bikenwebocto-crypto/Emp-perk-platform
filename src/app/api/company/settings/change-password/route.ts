@@ -3,6 +3,8 @@ import { createAuditLog } from '@/services/audit-log.service'
 import { createClient } from '@/lib/supabase/server'
 import { getCompanyAdmin, handleApiError } from '../../helpers'
 import { getPasswordError } from '@/lib/validation/credentials'
+import { emailService } from '@/lib/email/email'
+import { c20PasswordChanged } from '@/emails/templates'
 
 export async function POST(request: NextRequest) {
   try {
@@ -63,6 +65,14 @@ export async function POST(request: NextRequest) {
       entityType: 'COMPANY_ADMIN',
       entityId: companyAdmin.id,
     })
+
+    // Security confirmation is deliberately sent after the password and audit
+    // update succeed; a mail outage must not roll back a valid password change.
+    if (user.email) {
+      const email = c20PasswordChanged({ firstName: companyAdmin.firstName, changedAt: new Date() })
+      const sent = await emailService.sendEmail({ to: user.email, subject: email.subject, html: email.html })
+      if (!sent.success) console.error('Company password-change email failed:', sent.error)
+    }
 
     return NextResponse.json({ success: true, message: 'Password changed successfully' })
   } catch (error) {

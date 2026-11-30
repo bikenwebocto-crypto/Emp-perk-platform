@@ -1,0 +1,193 @@
+import { Prisma } from '@prisma/client'
+import { getAppUrl } from '@/lib/app-url'
+import { createInviteToken, INVITE_TTL_HOURS } from '@/lib/auth/invite-token'
+import { merchantEmailBase } from '@/lib/merchant-emails'
+import { prisma } from '@/lib/prisma'
+import * as mail from '@/emails/templates/merchant'
+import { channels, publishBusinessNotification } from '@/services/business-notification.service'
+
+const SCHEDULER = 'merchant-email-hourly'
+const RETRY_AFTER_MS = 15 * 60 * 1000
+
+export interface SchedulerResult {
+  attempted: number
+  delivered: number
+  failed: number
+  skipped: Record<string, string>
+  errors: string[]
+}
+
+async function claim(emailId: string, subjectId: string, occurrence: string): Promise<boolean> {
+  try {
+    await prisma.scheduledEmailDispatch.create({
+      data: { emailId, subjectId, occurrence },
+    })
+    return true
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error
+  }
+
+  const retried = await prisma.scheduledEmailDispatch.updateMany({
+    where: {
+      emailId,
+      subjectId,
+      occurrence,
+      status: 'FAILED',
+      updatedAt: { lte: new Date(Date.now() - RETRY_AFTER_MS) },
+    },
+    data: { status: 'PROCESSING', attempts: { increment: 1 }, lastError: null },
+  })
+  return retried.count === 1
+}
+
+async function complete(emailId: string, subjectId: string, occurrence: string, error?: string): Promise<void> {
+  await prisma.scheduledEmailDispatch.update({
+    where: { emailId_subjectId_occurrence: { emailId, subjectId, occurrence } },
+    data: error
+      ? { status: 'FAILED', lastError: error.slice(0, 2000) }
+      : { status: 'DELIVERED', deliveredAt: new Date(), lastError: null },
+  })
+}
+
+async function deliver(
+  result: SchedulerResult,
+  input: { emailId: 'M-04' | 'M-05'; merchantId: string; occurrence: string; title: string; message: string; email: mail.MerchantEmail },
+): Promise<void> {
+  if (!(await claim(input.emailId, input.merchantId, input.occurrence))) return
+  result.attempted++
+  try {
+    const outcome = await publishBusinessNotification({
+      type: 'SYSTEM',
+      title: input.title,
+      message: input.message,
+      priority: 'NORMAL',
+      recipients: [{ role: 'merchant', id: input.merchantId }],
+      channels: channels('EMAIL'),
+      referenceType: 'merchant_scheduled_email',
+      referenceId: input.merchantId,
+      metadata: { emailId: input.emailId, occurrence: input.occurrence },
+      email: input.email,
+    })
+    if (outcome.warning || !outcome.summary || outcome.summary.failed.length || outcome.summary.sent !== 1) {
+      const reason = outcome.warning ?? 'Email was not delivered to the merchant'
+      await complete(input.emailId, input.merchantId, input.occurrence, reason)
+      result.failed++
+      result.errors.push(`${input.emailId}:${input.merchantId}: ${reason}`)
+      return
+    }
+    await complete(input.emailId, input.merchantId, input.occurrence)
+    result.delivered++
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    await complete(input.emailId, input.merchantId, input.occurrence, reason)
+    result.failed++
+    result.errors.push(`${input.emailId}:${input.merchantId}: ${reason}`)
+  }
+}
+
+async function sendM04(now: Date, result: SchedulerResult): Promise<void> {
+  const start = new Date(now.getTime() - 49 * 60 * 60 * 1000)
+  const end = new Date(now.getTime() - 48 * 60 * 60 * 1000)
+  const retryIds = (await prisma.scheduledEmailDispatch.findMany({
+    where: { emailId: 'M-04', status: 'FAILED', updatedAt: { lte: new Date(now.getTime() - RETRY_AFTER_MS) } },
+    select: { subjectId: true },
+  })).map((dispatch) => dispatch.subjectId)
+  const merchants = await prisma.merchant.findMany({
+    where: {
+      deletedAt: null,
+      status: { in: ['ACTIVE', 'PENDING'] },
+      accountId: { not: null },
+      OR: [
+        { audits: { some: { action: 'MERCHANT_INVITE_SENT', createdAt: { gte: start, lt: end } } } },
+        ...(retryIds.length ? [{ id: { in: retryIds } }] : []),
+      ],
+    },
+    select: { id: true, account: { select: { email: true } } },
+  })
+  for (const merchant of merchants) {
+    const used = await prisma.inviteTokenUse.findFirst({
+      where: { kind: 'merchant', subjectId: merchant.id }, select: { jti: true },
+    })
+    if (used) continue
+    const emailAddress = merchant.account?.email
+    if (!emailAddress) {
+      result.errors.push(`M-04:${merchant.id}: Merchant has no account email`)
+      result.failed++
+      continue
+    }
+    // The original signed token is deliberately not persisted. A fresh 72-hour,
+    // single-use token is safer than retaining a reusable bearer link in the DB.
+    const token = createInviteToken(merchant.id, emailAddress, 'merchant')
+    const base = await merchantEmailBase(merchant.id)
+    await deliver(result, {
+      emailId: 'M-04', merchantId: merchant.id, occurrence: '48h',
+      title: 'M-04 set-password reminder',
+      message: 'Set your password to activate your merchant sign-in.',
+      email: mail.m04SetPasswordReminder({
+        ...base,
+        loginEmail: emailAddress,
+        setPasswordUrl: `${getAppUrl()}/auth/invite?t=${encodeURIComponent(token)}`,
+        expiresAt: new Date(now.getTime() + INVITE_TTL_HOURS * 60 * 60 * 1000),
+      }),
+    })
+  }
+}
+
+async function sendM05(now: Date, result: SchedulerResult): Promise<void> {
+  for (const reminder of [{ day: 3, hours: 72 }, { day: 7, hours: 168 }]) {
+    const start = new Date(now.getTime() - (reminder.hours + 1) * 60 * 60 * 1000)
+    const end = new Date(now.getTime() - reminder.hours * 60 * 60 * 1000)
+    const retryIds = (await prisma.scheduledEmailDispatch.findMany({
+      where: { emailId: 'M-05', occurrence: `day-${reminder.day}`, status: 'FAILED', updatedAt: { lte: new Date(now.getTime() - RETRY_AFTER_MS) } },
+      select: { subjectId: true },
+    })).map((dispatch) => dispatch.subjectId)
+    const merchants = await prisma.merchant.findMany({
+      where: {
+        deletedAt: null, status: { in: ['ACTIVE', 'PENDING'] },
+        OR: [
+          { createdAt: { gte: start, lt: end } },
+          ...(retryIds.length ? [{ id: { in: retryIds } }] : []),
+        ],
+        offers: { none: { submittedAt: { not: null }, deletedAt: null, OR: [{ isForever: true }, { endDate: null }] } },
+      }, select: { id: true, businessName: true },
+    })
+    for (const merchant of merchants) {
+      await deliver(result, {
+        emailId: 'M-05', merchantId: merchant.id, occurrence: `day-${reminder.day}`,
+        title: `M-05 day ${reminder.day} evergreen reminder`,
+        message: `Submit an evergreen offer for ${merchant.businessName}.`,
+        email: mail.m05SubmitEvergreenReminder(await merchantEmailBase(merchant.id)),
+      })
+    }
+  }
+}
+
+export async function runMerchantEmailScheduler(): Promise<SchedulerResult> {
+  const run = await prisma.scheduledEmailRun.create({ data: { scheduler: SCHEDULER } })
+  const result: SchedulerResult = {
+    attempted: 0, delivered: 0, failed: 0,
+    skipped: {
+      'M-14': 'No offer-removal state or removal event exists in the application.',
+      'M-23': 'No merchant leave/read-only/closure workflow exists in the application.',
+      'I-12': 'The internal notification specification and event mapping are not available in this repository.',
+    }, errors: [],
+  }
+  try {
+    const now = new Date()
+    await sendM04(now, result)
+    await sendM05(now, result)
+    await prisma.scheduledEmailRun.update({
+      where: { id: run.id },
+      data: { status: result.failed ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED', finishedAt: new Date(), attempted: result.attempted, delivered: result.delivered, failed: result.failed, details: result as any },
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    result.failed++
+    result.errors.push(`scheduler: ${reason}`)
+    await prisma.scheduledEmailRun.update({
+      where: { id: run.id },
+      data: { status: 'FAILED', finishedAt: new Date(), attempted: result.attempted, delivered: result.delivered, failed: result.failed, details: result as any },
+    })
+  }
+  return result
+}

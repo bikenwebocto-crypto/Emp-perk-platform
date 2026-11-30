@@ -15,7 +15,7 @@ export async function POST() {
       prisma.companyBilling.findUnique({ where: { companyId: company.id } }),
       prisma.redemption.findMany({
         where: { companyId: company.id },
-        select: { id: true, redeemedAt: true, discountAmount: true, merchant: { select: { businessName: true } } },
+        select: { id: true, redeemedAt: true, merchant: { select: { businessName: true } } },
         take: 1000,
         orderBy: { redeemedAt: 'desc' },
       }),

@@ -40,7 +40,7 @@ export async function GET() {
       ? Math.round((activeThisMonth / enrolledEmployees) * 100)
       : 0
 
-    const alerts: { type: string; message: string; severity: 'info' | 'warning' | 'error' }[] = []
+    const alerts: { type: string; title?: string; message: string; severity: 'info' | 'warning' | 'error' }[] = []
 
     if (enrolledEmployees === 0) {
       alerts.push({ type: 'NO_EMPLOYEES', message: 'No employees enrolled yet. Invite your first employee to get started.', severity: 'info' })
@@ -50,7 +50,14 @@ export async function GET() {
       if (billing.renewalDate) {
         const daysToRenewal = Math.ceil((billing.renewalDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
         if (daysToRenewal <= 30 && daysToRenewal > 0) {
-          alerts.push({ type: 'RENEWAL_DUE', message: `Renewal due in ${daysToRenewal} days (${formatDateDMY(billing.renewalDate)})`, severity: 'warning' })
+          const renewalOn = formatDateDMY(billing.renewalDate)
+          const invoiceEmail = billing.billingEmail || company.email
+          alerts.push({
+            type: 'RENEWAL_DUE',
+            title: `Renewal due on ${renewalOn}`,
+            message: `Your annual subscription renews on ${renewalOn}. We will send the invoice to ${invoiceEmail}.`,
+            severity: 'warning',
+          })
         }
       }
       if (billing.billingStatus === 'INVOICE_OVERDUE') {
@@ -79,7 +86,6 @@ export async function GET() {
         activeThisMonth,
         activationRate,
         redemptionsThisMonth,
-        totalSavings: 0,
         nextBillingDate: billing?.nextBillingDate ?? billing?.renewalDate ?? null,
         estimatedRenewalAmount,
         plan: billing?.plan ?? 'Trial',

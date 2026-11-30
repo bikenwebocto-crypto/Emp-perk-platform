@@ -10,7 +10,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Alert } from '@/components/ui/alert'
 import { useCompanyDashboard } from '@/hooks/queries/use-company-dashboard'
 import { useCompanyEmployees } from '@/hooks/queries/use-company-employees'
-import { Users, ShoppingBag, TrendingUp, CreditCard, ArrowRight, AlertCircle, Info, AlertTriangle, Ban } from 'lucide-react'
+import { RedemptionTrendCard } from '@/components/company/redemption-trend-card'
+import { AlertCircle, Info, AlertTriangle, Ban } from 'lucide-react'
 
 type DeactivationRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED'
 type CompanyDeactivationRequest = {
@@ -118,11 +119,19 @@ export default function CompanyDashboard() {
 
   const stats = dashboard ?? {
     enrolledEmployees: 0, activeThisMonth: 0, activationRate: 0, redemptionsThisMonth: 0,
-    totalSavings: 0, nextBillingDate: null, estimatedRenewalAmount: 0, plan: 'Trial', billingStatus: 'ACTIVE', alerts: [],
+    nextBillingDate: null, estimatedRenewalAmount: 0, plan: 'Trial', billingStatus: 'ACTIVE', alerts: [],
   }
+
+  const monthName = new Date().toLocaleString('en-GB', { month: 'long' })
+  const toSentenceCase = (s: string) => s.charAt(0) + s.slice(1).toLowerCase()
 
   return (
     <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
+        <p className="text-sm text-muted-foreground">How your team is using Perks &amp; More this month</p>
+      </div>
+
       {empError && (
         <Alert
           title="Employees Unavailable"
@@ -141,7 +150,7 @@ export default function CompanyDashboard() {
             return (
               <Alert
                 key={i}
-                title={a.type.replace(/_/g, ' ')}
+                title={a.title ?? a.type.replace(/_/g, ' ')}
                 description={a.message}
                 variant={severity}
                 icon={Icon}
@@ -151,12 +160,18 @@ export default function CompanyDashboard() {
         </div>
       )}
 
-      {/* Stats */}
-      <div className="grid gap-4 md:grid-cols-3">
-        <StatCard title="Enrolled Employees" value={String(stats.enrolledEmployees)} icon={Users} />
-        <StatCard title="Active This Month" value={String(stats.activeThisMonth)} trend={stats.activationRate ? { value: stats.activationRate, isUp: stats.activationRate >= 50 } : undefined} icon={TrendingUp} />
-        <StatCard title="This Month Redemptions" value={String(stats.redemptionsThisMonth)} icon={ShoppingBag} />
+      {/* This month */}
+      <div className="space-y-3">
+        <h2 className="text-base font-semibold">This month</h2>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <StatCard title="Enrolled" value={String(stats.enrolledEmployees)} description="Active employees with app access" />
+          <StatCard title="Active this month" value={String(stats.activeThisMonth)} description={`At least one redemption in ${monthName}`} />
+          <StatCard title="Activation rate" value={`${Math.round(stats.activationRate ?? 0)}%`} description="Active this month / Enrolled" />
+          <StatCard title="Redemptions this month" value={String(stats.redemptionsThisMonth)} description={`All employees, ${monthName} ${new Date().getFullYear()}`} />
+        </div>
       </div>
+
+      <RedemptionTrendCard />
 
       {requestFeedback && (
         <Alert
@@ -303,13 +318,13 @@ export default function CompanyDashboard() {
       </Card>
 
       {/* Content */}
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div>
         {/* Recent employees */}
-        <Card className="lg:col-span-2">
+        <Card>
           <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle className="text-lg">Recent Employees</CardTitle>
-            <Button variant="outline" size="sm" onClick={() => router.push('/company/employees')}>
-              View All <ArrowRight className="ml-1 h-3 w-3" />
+            <CardTitle className="text-lg">Recent employees</CardTitle>
+            <Button variant="link" size="sm" className="px-0" onClick={() => router.push('/company/employees')}>
+              View all employees
             </Button>
           </CardHeader>
           <CardContent>
@@ -331,7 +346,7 @@ export default function CompanyDashboard() {
                       <tr key={e.id} className="border-b last:border-0">
                         <td className="py-3 font-medium">{e.firstName} {e.lastName}</td>
                         <td className="py-3 text-muted-foreground">{e.department ?? '-'}</td>
-                        <td className="py-3"><Badge variant={e.status === 'ACTIVE' ? 'success' : e.status === 'INVITED' ? 'pending' : 'secondary'}>{e.status}</Badge></td>
+                        <td className="py-3"><Badge variant={e.status === 'ACTIVE' ? 'success' : e.status === 'INVITED' ? 'pending' : 'secondary'}>{toSentenceCase(e.status)}</Badge></td>
                         <td className="py-3">{e._count.redemptions}</td>
                       </tr>
                     ))}
@@ -339,21 +354,6 @@ export default function CompanyDashboard() {
                 </table>
               </div>
             )}
-          </CardContent>
-        </Card>
-
-        {/* Quick actions */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Quick Actions</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <Button variant="outline" className="w-full justify-start gap-2" onClick={() => router.push('/company/employees')}>
-              <Users className="h-4 w-4" /> View All Employees
-            </Button>
-            {/* <Button variant="outline" className="w-full justify-start gap-2" onClick={() => router.push('/company/settings')}>
-              <TrendingUp className="h-4 w-4" /> Settings
-            </Button> */}
           </CardContent>
         </Card>
       </div>
