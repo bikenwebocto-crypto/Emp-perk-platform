@@ -86,6 +86,8 @@ CMD ["node", "server.js"]
 FROM node:20-alpine AS scheduler
 WORKDIR /app
 COPY scripts/scheduler-worker.mjs ./scheduler-worker.mjs
+USER node
+STOPSIGNAL SIGTERM
 CMD ["node", "scheduler-worker.mjs"]
 
 # Preserve the web application as the default build target.

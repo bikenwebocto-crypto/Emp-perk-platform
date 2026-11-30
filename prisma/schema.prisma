@@ -214,6 +214,10 @@ model Company {
   industry             String?                      @db.VarChar(100)
   approvedById         String?                      @db.Uuid
   deletedById          String?                      @db.Uuid
+  /// Cancellation lifecycle: employee access ends at accessEndsAt; dashboard is read-only for 30 days after accessEndedAt; then data is deleted.
+  accessEndsAt         DateTime?
+  accessEndedAt        DateTime?
+  dataDeletedAt        DateTime?
   audits               AuditLog[]                   @relation("CompanyAuditLogs")
   // categories removed — categories are now global master data
   companyAdmins        CompanyAdmin[]
@@ -275,6 +279,10 @@ model CompanyAdmin {
   /// the audit log keeps the full attempt history but is not read for decisions.
   inviteStatus     String?               @db.VarChar(16)
   inviteStatusAt   DateTime?
+  /// Identity of the latest set-password token (C-03). Lets C-04 re-sign the SAME token without storing it.
+  inviteJti        String?               @db.VarChar(128)
+  inviteIssuedAt   DateTime?
+  inviteExpiresAt  DateTime?
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
   accountId        String?               @db.Uuid
@@ -1900,4 +1908,16 @@ model RateLimitCounter {
   updatedAt   DateTime @updatedAt
 
   @@map("rate_limit_counters")
+}
+
+/// Recipients preserved for the C-14 "data deleted" email after company data is erased.
+/// No FK to companies: it must outlive the data. recipients is cleared once delivered.
+model CompanyDeletionNotice {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @unique @db.Uuid
+  companyName String   @db.VarChar(255)
+  recipients  Json?
+  createdAt   DateTime @default(now())
+
+  @@map("company_deletion_notices")
 }

@@ -76,7 +76,7 @@ const STATUS_ACTION_CONFIG: Record<StatusAction, {
     icon: CheckCircle2,
     className: 'border-blue-200 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-800 dark:text-blue-400 dark:hover:bg-blue-950/50',
     confirmMessage: 'Approve this company and move it to pending payment?',
-    impact: 'The company admin can sign in and set a password, but dashboard access stays locked until payment is confirmed and the company is activated by a Super Admin.',
+    impact: 'The company admin can sign in and set a password, but dashboard access stays locked until payment is confirmed and the company is activated by an admin.',
   },
   ACTIVE: {
     label: 'Activate',
@@ -273,11 +273,7 @@ export default function CompaniesPage() {
         const { primary, secondary } = getStatusActions(c.status)
         return (
           <div className="flex items-center gap-1.5">
-            {primary && (
-              primary !== 'ACTIVE' ||
-              c.status !== 'APPROVED_PENDING_PAYMENT' ||
-              currentUser?.adminRole === 'SUPER_ADMIN'
-            ) && (() => {
+            {primary && (() => {
               const cfg = STATUS_ACTION_CONFIG[primary]
               const Icon = cfg.icon
               return (
@@ -288,7 +284,8 @@ export default function CompaniesPage() {
                   className={`h-8 ${cfg.className}`}
                   title={`${cfg.label}: ${cfg.impact}`}
                 >
-                  <Icon className="h-3.5 w-3.5" /> {cfg.label}
+                  <Icon className="h-3.5 w-3.5" />{' '}
+                  {c.status === 'APPROVED_PENDING_PAYMENT' && primary === 'ACTIVE' ? 'Approve Payment' : cfg.label}
                 </Button>
               )
             })()}
@@ -391,13 +388,21 @@ export default function CompaniesPage() {
       />
       <ConfirmDialog
         open={confirmOpen}
-        title={confirmAction ? STATUS_ACTION_CONFIG[confirmAction].label : ''}
+        title={
+          confirmAction === 'ACTIVE' && selectedCompanyRecord?.status === 'APPROVED_PENDING_PAYMENT'
+            ? 'Approve Payment'
+            : confirmAction ? STATUS_ACTION_CONFIG[confirmAction].label : ''
+        }
         message={
           confirmAction === 'ACTIVE' && selectedCompanyRecord?.status === 'APPROVED_PENDING_PAYMENT'
-            ? 'Confirm payment has been received before activating this company.'
+            ? 'Confirm payment received and activate this company?'
             : confirmAction ? STATUS_ACTION_CONFIG[confirmAction].confirmMessage : ''
         }
-        confirmLabel={confirmAction ? STATUS_ACTION_CONFIG[confirmAction].label : 'Confirm'}
+        confirmLabel={
+          confirmAction === 'ACTIVE' && selectedCompanyRecord?.status === 'APPROVED_PENDING_PAYMENT'
+            ? 'Approve Payment'
+            : confirmAction ? STATUS_ACTION_CONFIG[confirmAction].label : 'Confirm'
+        }
         loading={updateStatus.isPending}
         onConfirm={() => {
           if (confirmAction && selectedCompany) {
@@ -417,7 +422,7 @@ export default function CompaniesPage() {
         {confirmAction && (
           <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
             {confirmAction === 'ACTIVE' && selectedCompanyRecord?.status === 'APPROVED_PENDING_PAYMENT'
-              ? 'Activation opens full dashboard and employee access. Only proceed after payment is confirmed.'
+              ? 'Marks payment as approved, activates the company (full dashboard and employee access) and sends the launch/welcome pack.'
               : STATUS_ACTION_CONFIG[confirmAction].impact}
           </p>
         )}

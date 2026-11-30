@@ -9,8 +9,7 @@ export function isCompanyAccessPending(status: string | null | undefined): boole
 
 export function canActivatePendingCompany(
   status: string | null | undefined,
-  adminRole: string | null | undefined,
+  _adminRole?: string | null,
 ): boolean {
-  if (status === 'PENDING') return false
-  return status !== 'APPROVED_PENDING_PAYMENT' || adminRole === 'SUPER_ADMIN'
+  return status !== 'PENDING'
 }

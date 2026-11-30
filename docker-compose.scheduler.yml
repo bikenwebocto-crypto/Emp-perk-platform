@@ -1,0 +1,12 @@
+# Run the scheduler worker next to the web app. SINGLE replica only.
+#   docker build --target scheduler -t app-scheduler .
+#   SCHEDULER_APP_URL=https://app.example.com CRON_SECRET=... docker compose -f docker-compose.scheduler.yml up -d
+services:
+  scheduler:
+    image: app-scheduler
+    restart: unless-stopped
+    environment:
+      SCHEDULER_APP_URL: ${SCHEDULER_APP_URL:?required}
+      CRON_SECRET: ${CRON_SECRET:?required}
+    deploy:
+      replicas: 1

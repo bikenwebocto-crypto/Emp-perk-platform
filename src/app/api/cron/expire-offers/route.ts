@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { hasValidCronSecret } from '@/lib/cron-auth'
 import { OfferExpiryScheduler } from '@/lib/queue/offer-expiry-scheduler'
 
 // GET|POST /api/cron/expire-offers
@@ -17,7 +18,7 @@ async function handle(request: NextRequest) {
       { status: 500 },
     )
   }
-  if (request.headers.get('authorization') !== `Bearer ${secret}`) {
+  if (!hasValidCronSecret(request)) {
     return NextResponse.json(
       { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
       { status: 401 },

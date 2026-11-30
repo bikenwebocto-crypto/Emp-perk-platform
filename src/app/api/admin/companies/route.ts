@@ -461,7 +461,7 @@ export async function PATCH(request: NextRequest) {
       !canActivatePendingCompany(previousStatus, user.adminRole)
     ) {
       return NextResponse.json(
-        { success: false, error: { code: 'FORBIDDEN', message: 'Only a Super Admin can activate a pending company.' } },
+        { success: false, error: { code: 'FORBIDDEN', message: 'This company cannot be activated from its current status.' } },
         { status: 403 },
       );
     }

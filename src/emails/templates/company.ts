@@ -85,3 +85,41 @@ export function c17EmailDomainChanged(d: { firstName?: string | null; companyNam
 export function c20PasswordChanged(d: { firstName?: string | null; changedAt: Date }) {
   return build('Your Perks & More password was changed', 'If this was not you, contact us now.', hi(d.firstName) + p(`Your password was changed on ${e(date(d.changedAt))} at ${e(time(d.changedAt))} Cyprus time. You have been signed out on your other devices.`) + p('If this was not you, contact hello@perksandmore.com immediately.'))
 }
+
+// ---- Scheduled (cron) emails -------------------------------------------------
+
+export function c04SetPasswordReminder(d: { firstName?: string | null; companyName: string; loginEmail: string; setPasswordUrl: string; expiresAt: Date }) {
+  return build(`Reminder: set your Perks & More password`, 'Your set-password link expires soon.', hi(d.firstName) +
+    p(`You have not set your password for ${e(d.companyName)} on Perks & More yet. Your dashboard needs it to open once payment is confirmed.`) +
+    p(`You will sign in with this email address: <strong>${e(d.loginEmail)}</strong>`) +
+    p(`The link in your welcome email still works and expires on ${e(date(d.expiresAt))} at ${e(time(d.expiresAt))} Cyprus time. Use the button below, which opens the same link.`) +
+    button('Set your password', d.setPasswordUrl, 'This link works once and expires on the date above.'))
+}
+
+export function c13AccessEnded(d: { firstName?: string | null; companyName: string; accessEndedAt: Date; deletionDate: Date }) {
+  return build('Employee access to Perks & More has ended', `Your dashboard for ${d.companyName} is now read-only.`, hi(d.firstName) +
+    p(`Access to Perks & More for the employees of ${e(d.companyName)} ended on ${e(date(d.accessEndedAt))}.`) +
+    p(`You can still sign in to your dashboard in read-only mode until ${e(date(d.deletionDate))} to download your data. After that your company data is deleted. Financial records are kept for 7 years as the law requires.`) +
+    button('Download your data', url('/company/settings#download-data')))
+}
+
+export function c14DataDeleted(d: { firstName?: string | null; companyName: string; deletedAt: Date }) {
+  return build('Your Perks & More company data has been deleted', `Data for ${d.companyName} was deleted.`, hi(d.firstName) +
+    p(`We have deleted the Perks & More company data for ${e(d.companyName)} on ${e(date(d.deletedAt))}.`) +
+    p('Financial records are kept for 7 years as the law requires. Your dashboard is no longer available.') +
+    p('If you would like to use Perks & More again, write to hello@perksandmore.com.'))
+}
+
+/** I-12: internal notice to the Perks & More team. Not sent to the company. */
+export function i12PasswordLinkExpired(d: { companyName: string; adminName: string; adminEmail: string; sentAt: Date; expiredAt: Date }) {
+  return {
+    subject: `Set-password link expired unused: ${d.companyName}`,
+    html: renderLayout(
+      p(`The set-password link for <strong>${e(d.adminName)}</strong> (${e(d.adminEmail)}) at <strong>${e(d.companyName)}</strong> expired unused.`) +
+      p(`Welcome email sent ${e(date(d.sentAt))} ${e(time(d.sentAt))}; link expired ${e(date(d.expiredAt))} ${e(time(d.expiredAt))} (Cyprus time).`) +
+      p('Please contact the company admin or send them a new link from the admin dashboard.') +
+      button('Open companies', url('/admin/companies')),
+      { preheader: `Link expired unused for ${d.companyName}.`, audienceNote: 'This is an internal Perks & More notification.' },
+    ),
+  } satisfies CompanyEmail
+}

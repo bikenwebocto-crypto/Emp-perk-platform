@@ -4,7 +4,7 @@ import { getAdminClient } from '@/lib/supabase/admin'
 import { emailService } from '@/lib/email/email'
 import { createAuditLog, type AuditLogInput } from '@/services/audit-log.service'
 import { c03WelcomeSetPassword } from '@/emails/templates'
-import { createInviteToken } from '@/lib/auth/invite-token'
+import { issueInviteToken } from '@/lib/auth/invite-token'
 import { reportAuditAlert } from '@/lib/monitoring/audit-health'
 
 export interface CompanyAdminInvitationParams {
@@ -43,10 +43,12 @@ export async function sendCompanyAdminInvitation(
   params: CompanyAdminInvitationParams,
 ): Promise<CompanyAdminInvitationResult> {
   let result: CompanyAdminInvitationResult
+  let issued: ReturnType<typeof issueInviteToken> | null = null
   try {
     // Public sign-up is disabled, so the email carries a one-time set-password
     // link. sync-admin still links the Supabase user to this account by email.
-    const loginUrl = `${getAppUrl()}/auth/invite?t=${encodeURIComponent(createInviteToken(params.adminId, params.email))}`
+    issued = issueInviteToken(params.adminId, params.email)
+    const loginUrl = `${getAppUrl()}/auth/invite?t=${encodeURIComponent(issued.token)}`
     const welcome = c03WelcomeSetPassword({
       firstName: params.firstName,
       companyName: params.companyName,
@@ -74,7 +76,14 @@ export async function sendCompanyAdminInvitation(
   await prisma.$transaction(async (tx) => {
     await tx.companyAdmin.updateMany({
       where: { id: params.adminId },
-      data: { inviteStatus: status, inviteStatusAt: new Date() },
+      data: {
+        inviteStatus: status,
+        inviteStatusAt: new Date(),
+        // Only a delivered link can be reminded about (C-04) or expire unused (I-12).
+        ...(result.success && issued
+          ? { inviteJti: issued.jti, inviteIssuedAt: new Date(), inviteExpiresAt: new Date(issued.exp * 1000) }
+          : { inviteJti: null, inviteIssuedAt: null, inviteExpiresAt: null }),
+      },
     })
     await createAuditLog(
       {

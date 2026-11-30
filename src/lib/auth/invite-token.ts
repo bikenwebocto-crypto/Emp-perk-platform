@@ -31,16 +31,31 @@ function sign(body: string): string {
   return createHmac('sha256', secret()).update(body).digest('base64url')
 }
 
-export function createInviteToken(adminId: string, email: string, kind: InviteKind = 'company_admin'): string {
-  const payload: InviteTokenPayload = {
-    adminId,
-    kind,
-    email: email.trim().toLowerCase(),
-    exp: Math.floor(Date.now() / 1000) + INVITE_TTL_HOURS * 3600,
-    jti: randomUUID(),
-  }
+export interface IssuedInviteToken { token: string; jti: string; exp: number }
+
+/**
+ * Sign a token with an explicit identity. The token is a pure function of
+ * (adminId, kind, email, exp, jti), so storing jti + exp lets a reminder
+ * re-sign the identical link without persisting the bearer token itself.
+ */
+export function signInviteToken(
+  adminId: string,
+  email: string,
+  kind: InviteKind,
+  identity: { jti: string; exp: number },
+): string {
+  const payload: InviteTokenPayload = { adminId, kind, email: email.trim().toLowerCase(), exp: identity.exp, jti: identity.jti }
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url')
   return `${body}.${sign(body)}`
+}
+
+export function issueInviteToken(adminId: string, email: string, kind: InviteKind = 'company_admin'): IssuedInviteToken {
+  const identity = { jti: randomUUID(), exp: Math.floor(Date.now() / 1000) + INVITE_TTL_HOURS * 3600 }
+  return { token: signInviteToken(adminId, email, kind, identity), ...identity }
+}
+
+export function createInviteToken(adminId: string, email: string, kind: InviteKind = 'company_admin'): string {
+  return issueInviteToken(adminId, email, kind).token
 }
 
 /** Returns the payload, or null when the token is malformed, tampered with or expired. */

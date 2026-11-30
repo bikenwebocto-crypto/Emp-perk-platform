@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
     await prisma.$transaction(async (tx) => {
       await tx.company.update({
         where: { id: company.id },
-        data: { status: 'CANCELLED', adminNote: `Cancellation requested: ${reason}` },
+        data: { status: 'CANCELLED', accessEndsAt: new Date(), accessEndedAt: null, adminNote: `Cancellation requested: ${reason}` },
       })
       await tx.companyStatusHistory.create({
         data: {

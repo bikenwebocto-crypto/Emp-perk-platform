@@ -149,6 +149,12 @@ export async function PATCH(
             status: body.status,
             adminNote: body.adminNote ?? company.adminNote,
             approvedAt: body.status === 'ACTIVE' && !company.approvedAt ? new Date() : undefined,
+            // Cancellation lifecycle (C-13/C-14 cron): start on cancel, reset if reversed.
+            ...(body.status === 'CANCELLED'
+              ? { accessEndsAt: new Date(), accessEndedAt: null }
+              : previousStatus === 'CANCELLED'
+                ? { accessEndsAt: null, accessEndedAt: null }
+                : {}),
           },
         });
 

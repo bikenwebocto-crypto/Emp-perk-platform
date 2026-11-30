@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { hasValidCronSecret } from '@/lib/cron-auth'
 import { getAuditHealth } from '@/lib/monitoring/audit-health'
 
 // GET /api/cron/audit-health
@@ -15,7 +16,7 @@ export async function GET(request: NextRequest) {
       { status: 500 },
     )
   }
-  if (request.headers.get('authorization') !== `Bearer ${secret}`) {
+  if (!hasValidCronSecret(request)) {
     return NextResponse.json(
       { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
       { status: 401 },

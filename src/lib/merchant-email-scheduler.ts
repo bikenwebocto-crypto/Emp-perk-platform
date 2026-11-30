@@ -7,7 +7,7 @@ import * as mail from '@/emails/templates/merchant'
 import { channels, publishBusinessNotification } from '@/services/business-notification.service'
 
 const SCHEDULER = 'merchant-email-hourly'
-const RETRY_AFTER_MS = 15 * 60 * 1000
+export const RETRY_AFTER_MS = 15 * 60 * 1000
 
 export interface SchedulerResult {
   attempted: number
@@ -17,7 +17,12 @@ export interface SchedulerResult {
   errors: string[]
 }
 
-async function claim(emailId: string, subjectId: string, occurrence: string): Promise<boolean> {
+// Catch-up lookback: reminders missed during downtime are sent on later runs.
+// Safe because claim() dedupes per email/subject/occurrence. Bounded so that
+// pre-existing merchants are not mass-mailed.
+export const CATCHUP_HOURS = 72
+
+export async function claim(emailId: string, subjectId: string, occurrence: string): Promise<boolean> {
   try {
     await prisma.scheduledEmailDispatch.create({
       data: { emailId, subjectId, occurrence },
@@ -40,7 +45,7 @@ async function claim(emailId: string, subjectId: string, occurrence: string): Pr
   return retried.count === 1
 }
 
-async function complete(emailId: string, subjectId: string, occurrence: string, error?: string): Promise<void> {
+export async function complete(emailId: string, subjectId: string, occurrence: string, error?: string): Promise<void> {
   await prisma.scheduledEmailDispatch.update({
     where: { emailId_subjectId_occurrence: { emailId, subjectId, occurrence } },
     data: error
@@ -86,7 +91,7 @@ async function deliver(
 }
 
 async function sendM04(now: Date, result: SchedulerResult): Promise<void> {
-  const start = new Date(now.getTime() - 49 * 60 * 60 * 1000)
+  const start = new Date(now.getTime() - (48 + CATCHUP_HOURS) * 60 * 60 * 1000)
   const end = new Date(now.getTime() - 48 * 60 * 60 * 1000)
   const retryIds = (await prisma.scheduledEmailDispatch.findMany({
     where: { emailId: 'M-04', status: 'FAILED', updatedAt: { lte: new Date(now.getTime() - RETRY_AFTER_MS) } },
@@ -135,7 +140,7 @@ async function sendM04(now: Date, result: SchedulerResult): Promise<void> {
 
 async function sendM05(now: Date, result: SchedulerResult): Promise<void> {
   for (const reminder of [{ day: 3, hours: 72 }, { day: 7, hours: 168 }]) {
-    const start = new Date(now.getTime() - (reminder.hours + 1) * 60 * 60 * 1000)
+    const start = new Date(now.getTime() - (reminder.hours + CATCHUP_HOURS) * 60 * 60 * 1000)
     const end = new Date(now.getTime() - reminder.hours * 60 * 60 * 1000)
     const retryIds = (await prisma.scheduledEmailDispatch.findMany({
       where: { emailId: 'M-05', occurrence: `day-${reminder.day}`, status: 'FAILED', updatedAt: { lte: new Date(now.getTime() - RETRY_AFTER_MS) } },
