@@ -1,5 +1,6 @@
 'use client'
 import { useState, useMemo, useCallback, useEffect } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { Plus, Package, Activity, FileText } from 'lucide-react'
@@ -26,7 +27,10 @@ import {
   usePauseMerchant,
 } from '@/hooks/queries/use-merchants'
 import { useTablePagination } from '@/hooks/use-table-pagination'
+import { useTableSort } from '@/hooks/use-table-sort'
+import { SortableTh } from '@/components/shared/sortable-th'
 import { showToast } from '@/hooks/use-toast'
+import { showEmailWarnings } from '@/lib/email-warnings.client'
 import type {
   MerchantDashboardFilters,
   MerchantHealth,
@@ -35,6 +39,9 @@ import type {
 } from '@/types'
 
 type TabKey = 'all' | 'pending'
+type ConfirmAction = 'suspend' | 'reject' | 'delete' | 'pause' | 'resume' | 'activate'
+type DeactivationRequest = { id: string; reason: string | null; status: string; createdAt: string; reviewedAt: string | null; merchant: { businessName: string; account?: { email?: string | null } | null } }
+const REASON_REQUIRED: ConfirmAction[] = ['suspend', 'pause', 'delete']
 
 const TABS: { key: TabKey; label: string; icon: any }[] = [
   { key: 'all', label: 'All Merchants', icon: Package },
@@ -44,6 +51,7 @@ const TABS: { key: TabKey; label: string; icon: any }[] = [
 
 
 export default function MerchantsPage() {
+  const queryClient = useQueryClient()
   const router = useRouter()
   const navigateToMerchant = useCallback((id: string) => router.push(`/admin/merchants/${id}`), [router])
   
@@ -75,7 +83,7 @@ export default function MerchantsPage() {
   const [sortConfig, setSortConfig] = useState<TableSortConfig>({ key: 'priority', direction: 'desc' })
 
   const [confirmOpen, setConfirmOpen] = useState(false)
-  const [confirmAction, setConfirmAction] = useState<'suspend' | 'reject' | 'delete'>('suspend')
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction>('suspend')
   const [selectedMerchant, setSelectedMerchant] = useState<string | null>(null)
   const [suspendReasonText, setSuspendReasonText] = useState('')
 
@@ -120,6 +128,32 @@ export default function MerchantsPage() {
   const suspendMutation = useSuspendMerchant()
   const activateMutation = useActivateMerchant()
   const pauseMutation = usePauseMerchant()
+  const { data: deactivationRequests, isLoading: deactivationLoading, isError: deactivationError } = useQuery({
+    queryKey: ['admin-merchant-deactivation-requests'],
+    queryFn: async () => {
+      const res = await fetch('/api/admin/merchant-deactivation-requests')
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to load deactivation requests')
+      return json.data as DeactivationRequest[]
+    },
+  })
+  const reviewDeactivation = useMutation({
+    mutationFn: async ({ id, decision }: { id: string; decision: 'APPROVED' | 'REJECTED' }) => {
+      const res = await fetch(`/api/admin/merchant-deactivation-requests/${id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Unable to review deactivation request')
+      return json
+    },
+    onSuccess: async (json) => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-merchant-deactivation-requests'] })
+      await queryClient.invalidateQueries({ queryKey: ['merchants'] })
+      showToast({ type: 'success', title: 'Deactivation request reviewed' })
+      showEmailWarnings(json)
+    },
+    onError: (err: Error) => showToast({ type: 'error', title: 'Review failed', description: err.message }),
+  })
 
   // ----- Derived data -----
   const dashboardRows = dashboardData?.data ?? []
@@ -149,7 +183,16 @@ export default function MerchantsPage() {
   }, [dashboardRows])
 
   // Pending tab badge count
-  const pendingCount = summary?.pendingApproval ?? pendingMerchants.length
+  const applicationCount = summary?.pendingApproval ?? pendingMerchants.length
+  const pendingDeactivations = deactivationRequests?.filter((request) => request.status === 'PENDING').length ?? 0
+  const pendingCount = applicationCount + pendingDeactivations
+  const { sorted: sortedDeactivations, sortKey: deactivationSortKey, sortDir: deactivationSortDir, toggleSort: sortDeactivations } = useTableSort(deactivationRequests ?? [], {
+    reason: (row) => row.reason,
+    merchant: (row) => row.merchant.businessName,
+    status: (row) => row.status,
+    requested: (row) => row.createdAt,
+    reviewed: (row) => row.reviewedAt,
+  })
 
   // ----- Handlers -----
   const clearAllFilters = useCallback(() => {
@@ -194,20 +237,27 @@ export default function MerchantsPage() {
     )
   }
 
+  const closeConfirm = useCallback(() => {
+    setConfirmOpen(false)
+    setSelectedMerchant(null)
+    setSuspendReasonText('')
+  }, [])
+
   const handleConfirmAction = useCallback(() => {
     if (!selectedMerchant) return
+    const reason = suspendReasonText.trim()
+    if (REASON_REQUIRED.includes(confirmAction) && !reason) {
+      showToast({ type: 'error', title: 'Reason required', description: 'Please provide a reason for this action' })
+      return
+    }
     if (confirmAction === 'delete') {
-      deleteMutation.mutate(selectedMerchant, {
+      deleteMutation.mutate({ id: selectedMerchant, reason }, {
         onSuccess: (res: any) => {
           showToast({ type: 'success', title: res.message ?? 'Merchant deleted' })
-          setConfirmOpen(false)
-          setSelectedMerchant(null)
+          closeConfirm()
         },
-        onError: (err: Error) => {
-          showToast({ type: 'error', title: 'Delete failed', description: err.message })
-          setConfirmOpen(false)
-          setSelectedMerchant(null)
-        },
+        onError: (err: Error) =>
+          showToast({ type: 'error', title: 'Delete failed', description: err.message }),
       })
     } else if (confirmAction === 'reject') {
       approveMutation.mutate(
@@ -222,25 +272,38 @@ export default function MerchantsPage() {
         },
       )
     } else if (confirmAction === 'suspend') {
-      if (!suspendReasonText.trim()) {
-        showToast({ type: 'error', title: 'Required', description: 'Please provide a reason' })
-        return
-      }
       suspendMutation.mutate(
-        { id: selectedMerchant, reason: suspendReasonText.trim() },
+        { id: selectedMerchant, reason },
         {
           onSuccess: () => {
             showToast({ type: 'success', title: 'Merchant suspended' })
-            setConfirmOpen(false)
-            setSelectedMerchant(null)
-            setSuspendReasonText('')
+            closeConfirm()
           },
           onError: (err: Error) =>
             showToast({ type: 'error', title: 'Failed to suspend', description: err.message }),
         },
       )
+    } else if (confirmAction === 'pause') {
+      pauseMutation.mutate(
+        { id: selectedMerchant, reason },
+        {
+          onSuccess: () => {
+            showToast({ type: 'success', title: 'Merchant paused' })
+            closeConfirm()
+          },
+          onError: (err: Error) =>
+            showToast({ type: 'error', title: 'Failed to pause', description: err.message }),
+        },
+      )
+    } else {
+      const successTitle = confirmAction === 'resume' ? 'Merchant resumed' : 'Merchant reactivated'
+      activateMutation.mutate(selectedMerchant, {
+        onSuccess: () => showToast({ type: 'success', title: successTitle }),
+        onError: (err: Error) => showToast({ type: 'error', title: 'Action failed', description: err.message }),
+        onSettled: closeConfirm,
+      })
     }
-  }, [selectedMerchant, confirmAction, suspendReasonText, deleteMutation, approveMutation, suspendMutation])
+  }, [selectedMerchant, confirmAction, suspendReasonText, deleteMutation, approveMutation, suspendMutation, pauseMutation, activateMutation, closeConfirm])
 
   // ----- Sort handler (replaces page state) -----
   const handleSortChange = useCallback(
@@ -299,55 +362,70 @@ export default function MerchantsPage() {
     [toggleHomepage],
   )
 
-  const onSuspend = useCallback(
-    (id: string, reason: string) => {
-      suspendMutation.mutate(
-        { id, reason },
-        {
-          onSuccess: () => showToast({ type: 'success', title: 'Merchant suspended' }),
-          onError: (err: Error) => showToast({ type: 'error', title: 'Failed to suspend', description: err.message }),
-        },
-      )
-    },
-    [suspendMutation],
-  )
+  const confirmLoading =
+    deleteMutation.isPending ||
+    approveMutation.isPending ||
+    suspendMutation.isPending ||
+    pauseMutation.isPending ||
+    activateMutation.isPending
 
-  const onActivate = useCallback(
-    (id: string) => {
-      activateMutation.mutate(id, {
-        onSuccess: () => showToast({ type: 'success', title: 'Merchant reactivated' }),
-        onError: (err: Error) => showToast({ type: 'error', title: 'Failed', description: err.message }),
-      })
-    },
-    [activateMutation],
-  )
+  const openConfirm = useCallback((id: string, action: ConfirmAction) => {
+    setSelectedMerchant(id)
+    setSuspendReasonText('')
+    setConfirmAction(action)
+    setConfirmOpen(true)
+  }, [])
 
-  const onPause = useCallback(
-    (id: string) => {
-      pauseMutation.mutate(id, {
-        onSuccess: () => showToast({ type: 'success', title: 'Merchant paused' }),
-        onError: (err: Error) => showToast({ type: 'error', title: 'Failed', description: err.message }),
-      })
-    },
-    [pauseMutation],
-  )
+  const onSuspend = handleSuspendClick
+  const onActivate = useCallback((id: string) => openConfirm(id, 'activate'), [openConfirm])
+  const onPause = useCallback((id: string) => openConfirm(id, 'pause'), [openConfirm])
+  const onResume = useCallback((id: string) => openConfirm(id, 'resume'), [openConfirm])
 
-   const onResume = useCallback(
-    (id: string) => {
-      activateMutation.mutate(id, {
-        onSuccess: () => showToast({ type: 'success', title: 'Merchant resumed' }),
-        onError: (err: Error) => showToast({ type: 'error', title: 'Failed to resume', description: err.message }),
-      })
+  const confirmCopy: Record<ConfirmAction, { title: string; message: string; label: string; destructive: boolean }> = {
+    delete: {
+      title: 'Delete merchant',
+      message: 'This merchant will be soft-deleted. The record can be recovered later.',
+      label: 'Delete',
+      destructive: true,
     },
-    [activateMutation],
-  )
-  
+    reject: {
+      title: 'Reject merchant',
+      message: 'Rejecting this application will mark the merchant as rejected. You can change the status later.',
+      label: 'Reject',
+      destructive: true,
+    },
+    suspend: {
+      title: 'Suspend merchant',
+      message: 'Suspending will hide this merchant from employees and prevent redemptions. You can reactivate them later.',
+      label: 'Suspend',
+      destructive: true,
+    },
+    pause: {
+      title: 'Pause merchant',
+      message: 'Pausing will temporarily hide this merchant and their offers. You can resume them anytime.',
+      label: 'Pause',
+      destructive: true,
+    },
+    resume: {
+      title: 'Resume merchant',
+      message: 'This merchant and their offers will become visible to employees again.',
+      label: 'Resume',
+      destructive: false,
+    },
+    activate: {
+      title: 'Reactivate merchant',
+      message: 'This will lift the suspension and make the merchant active again.',
+      label: 'Reactivate',
+      destructive: false,
+    },
+  }
+
 
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
         title="Merchant Operations"
-        description="Manage merchants, monitor health, and curate featured & homepage placements"
+        description="Manage merchants, monitor health"
         actions={(
           <div className="flex items-center gap-2">
           
@@ -405,10 +483,6 @@ export default function MerchantsPage() {
             onStatusChange={(v) => { setStatusFilter(v); setPage(1) }}
             city={cityFilter}
             onCityChange={(v) => { setCityFilter(v); setPage(1) }}
-            featured={featuredFilter}
-            onFeaturedChange={(v) => { setFeaturedFilter(v); setPage(1) }}
-            homepage={homepageFilter}
-            onHomepageChange={(v) => { setHomepageFilter(v); setPage(1) }}
             health={healthFilter}
             onHealthChange={(v) => { setHealthFilter(v); setPage(1) }}
             hasLiveOffers={hasLiveOffersFilter}
@@ -468,7 +542,41 @@ export default function MerchantsPage() {
         </div>
       ) : (
         /* ===== Pending tab (preserve existing behavior) ===== */
-        <div className="space-y-3">
+        <div className="space-y-6">
+          <section className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+            <h2 className="font-semibold">Account deactivation requests ({pendingDeactivations} pending)</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Approval immediately deactivates the merchant and sends the outcome email.</p>
+            {deactivationLoading ? <Skeleton className="mt-3 h-24 w-full" /> : deactivationError ? (
+              <p className="mt-3 text-sm text-destructive">Unable to load deactivation requests.</p>
+            ) : !deactivationRequests?.length ? (
+              <p className="mt-3 text-sm text-muted-foreground">No deactivation requests.</p>
+            ) : (
+              <div className="mt-3 overflow-x-auto rounded-lg border bg-background">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b bg-muted/50"><tr>
+                    {([['reason', 'Reason'], ['merchant', 'Merchant'], ['status', 'Status'], ['requested', 'Requested'], ['reviewed', 'Reviewed']] as const).map(([key, label]) => (
+                      <SortableTh key={key} label={label} sortKey={key} activeKey={deactivationSortKey} dir={deactivationSortDir} onSort={sortDeactivations} className="px-3 py-3" />
+                    ))}
+                    <th className="px-3 py-3">Actions</th>
+                  </tr></thead>
+                  <tbody>{sortedDeactivations.map((request) => (
+                    <tr key={request.id} className="border-b last:border-0">
+                      <td className="max-w-xs whitespace-pre-wrap break-words px-3 py-3">{request.reason || 'No reason provided'}</td>
+                      <td className="px-3 py-3"><p className="font-medium">{request.merchant.businessName}</p><p className="text-muted-foreground">{request.merchant.account?.email ?? 'No account email'}</p></td>
+                      <td className="px-3 py-3">{request.status.charAt(0) + request.status.slice(1).toLowerCase()}</td>
+                      <td className="whitespace-nowrap px-3 py-3">{new Date(request.createdAt).toLocaleDateString()}</td>
+                      <td className="whitespace-nowrap px-3 py-3">{request.reviewedAt ? new Date(request.reviewedAt).toLocaleDateString() : '—'}</td>
+                      <td className="px-3 py-3">{request.status === 'PENDING' ? <div className="flex gap-2">
+                        <Button size="sm" variant="outline" disabled={reviewDeactivation.isPending} onClick={() => reviewDeactivation.mutate({ id: request.id, decision: 'REJECTED' })}>Reject</Button>
+                        <Button size="sm" variant="destructive" disabled={reviewDeactivation.isPending} onClick={() => reviewDeactivation.mutate({ id: request.id, decision: 'APPROVED' })}>Approve & deactivate</Button>
+                      </div> : '—'}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+          </section>
+          <h2 className="font-semibold">Merchant applications ({applicationCount})</h2>
           {pendingLoading ? (
             <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-24 w-full" />)}</div>
           ) : (
@@ -485,43 +593,29 @@ export default function MerchantsPage() {
       {/* ===== Confirm dialog (handles delete, reject, suspend) ===== */}
       <ConfirmDialog
         open={confirmOpen}
-        title={
-          confirmAction === 'delete'
-            ? 'Delete merchant'
-            : confirmAction === 'suspend'
-              ? 'Suspend merchant'
-              : 'Reject merchant'
-        }
-        message={
-          confirmAction === 'delete'
-            ? 'This merchant will be soft-deleted. The record can be recovered later.'
-            : confirmAction === 'suspend'
-              ? 'Suspending will hide this merchant from employees. You can reactivate them later from the actions menu.'
-              : 'Rejecting this application will mark the merchant as rejected. You can change the status later.'
-        }
-        confirmLabel={
-          confirmAction === 'delete' ? 'Delete' : confirmAction === 'suspend' ? 'Suspend' : 'Reject'
-        }
-        loading={
-          deleteMutation.isPending ||
-          approveMutation.isPending ||
-          suspendMutation.isPending
-        }
+        title={confirmCopy[confirmAction].title}
+        message={confirmCopy[confirmAction].message}
+        confirmLabel={confirmCopy[confirmAction].label}
+        variant={confirmCopy[confirmAction].destructive ? 'destructive' : 'default'}
+        loading={confirmLoading}
         onConfirm={handleConfirmAction}
         onCancel={() => {
-          setConfirmOpen(false)
-          setSelectedMerchant(null)
-          setSuspendReasonText('')
+          if (confirmLoading) return
+          closeConfirm()
         }}
       >
-        {confirmAction === 'suspend' && (
+        {REASON_REQUIRED.includes(confirmAction) && (
           <div className="space-y-2">
-            <label className="text-sm font-medium">Reason for suspension</label>
+            <label className="text-sm font-medium">
+              Reason for {confirmAction === 'suspend' ? 'suspension' : confirmAction === 'pause' ? 'pausing' : 'deletion'}{' '}
+              <span className="text-destructive">*</span>
+            </label>
             <textarea
               className="flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               placeholder="e.g. Policy violation, multiple complaints, payment failure..."
               value={suspendReasonText}
               onChange={(e) => setSuspendReasonText(e.target.value)}
+              disabled={confirmLoading}
             />
           </div>
         )}

@@ -1,18 +1,58 @@
-import { NextRequest, NextResponse } from "next/server";
+import { notEndedBy } from '@/lib/offers/end-date';
+import { categoryLockError } from '@/lib/offers/category-lock'
+import { selectableCategoryWhere } from '@/lib/categories'
+import { NextRequest, NextResponse, after } from "next/server";
 import { prisma } from "@/lib/prisma";
+import {
+  channelRedemptionType,
+  channelRedemptionTypes,
+  parseBranchSelection,
+  withBranchSelection,
+  withChannelDetails,
+} from "@/lib/offers/channel";
+import { requiredBranchesError, validateBranchSelection } from "@/lib/offers/channel.server";
+import { MISSING_BRANCHES_CODE } from "@/lib/offers/channel";
 import { getMerchantFromSession } from '@/lib/merchant-session'
-import { OfferStatus } from "@prisma/client";
+import { OfferStatus, Prisma } from "@prisma/client";
 import {
   ReplacementValidationError,
   validateReplacement,
 } from "@/lib/offer-replacement";
 import { logReplacementAudit, notifyReplacement } from "@/lib/offer-replacement-notifications";
 import { createAuditLog } from '@/services/audit-log.service';
-import { generateUniqueOfferCode } from '@/lib/offer-code';
+import {
+  generateUniqueOfferCode,
+  isPromoCodeTakenByLiveOffer,
+  isValidOfferCode,
+  PROMO_CODE_TAKEN_MESSAGE,
+} from '@/lib/offer-code';
 import { parseRepeatAfterHoursInput } from '@/lib/redemption-tracking';
 import { validateFlashWindow } from '@/lib/offers/flash';
-import { BUSINESS_NOTIFICATION_TEMPLATES, channels, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service';
+import {
+  firstFlatDiscountError,
+  firstPercentDiscountError,
+  isFlatOfferType,
+  isPercentOfferType,
+  validateFlatDiscount,
+  validatePercentDiscount,
+} from '@/lib/offers/flat-discount';
+import {
+  EVERGREEN_LIVE_MESSAGE,
+  EvergreenActivationError,
+  assertEvergreenActivationAllowed,
+  isEvergreenOffer,
+  isEvergreenRange,
+  isForeverOffer,
+  shouldAutoActivateEvergreen,
+  validateMerchantForeverOfferPolicy,
+} from '@/lib/offers/evergreen';
+import { notifyEvergreenBroadcast, notifyEvergreenMerchant } from '@/lib/offers/evergreen-notifications';
+import * as mail from '@/emails/templates/merchant';
+import { merchantEmailBase } from '@/lib/merchant-emails';
+import { ensureOfferQRCode } from '@/lib/offer-qr';
+import { BUSINESS_NOTIFICATION_TEMPLATES, channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service';
 import { triggerOfferExpiry } from '@/lib/offer-expiry-trigger'
+import { offerStatusRank } from '@/lib/offers/status-order'
 
 const MIN_TITLE_LENGTH = 5;
 const MAX_TITLE_LENGTH = 255;
@@ -29,9 +69,12 @@ function unauthorized() {
   );
 }
 
-function badRequest(message: string) {
+function badRequest(message: string, field?: string) {
   return NextResponse.json(
-    { success: false, error: { code: "VALIDATION", message } },
+    {
+      success: false,
+      error: { code: "VALIDATION", message, ...(field ? { field } : {}) },
+    },
     { status: 400 },
   );
 }
@@ -102,8 +145,15 @@ function runQualityChecks(body: any): {
     }
   }
 
+  if (body.redemptionType === 'ONLINE_CODE') {
+    if (!String(body.redemptionCode ?? '').trim()) {
+      errors.redemptionCode = 'Offer code is required';
+    } else if (!isValidOfferCode(String(body.redemptionCode).trim())) {
+      errors.redemptionCode = '3 to 13 letters and numbers';
+    }
+  }
   if (!body.startDate) errors.startDate = "Start date is required";
-  if (!body.endDate) errors.endDate = "End date is required";
+  if (!body.endDate && !body.isForever) errors.endDate = "End date is required";
   if (
     body.startDate &&
     body.endDate &&
@@ -113,12 +163,6 @@ function runQualityChecks(body: any): {
   }
   const flashError = validateFlashWindow(body.isFlash, body.startDate, body.endDate);
   if (flashError && !errors.endDate) errors.endDate = flashError;
-  if (!body.termsAndConditions) {
-    errors.termsAndConditions = "Terms and conditions are required";
-  }
-  if (!body.categoryId) {
-    errors.categoryId = "Category is required";
-  }
   if (body.imageUrls && Array.isArray(body.imageUrls)) {
     for (const url of body.imageUrls) {
       if (typeof url === "string" && url.trim()) {
@@ -167,7 +211,142 @@ async function checkDuplicateOffer(
 }
 
 /**
- * Everything here is side-effect / notification / audit work that the
+ * Saves the offer-code audit row, the approval or replacement request and the
+ * submission audit row. Runs inside the create transaction so the offer can't
+ * be saved without them.
+ */
+async function recordOfferCreate(
+  tx: Prisma.TransactionClient,
+  params: {
+    saveAsDraft: boolean;
+    qcPassed: boolean;
+    offerId: string;
+    title: string;
+    merchantId: string;
+    merchantBusinessName: string;
+    replacesOfferId: string | null;
+    replacementReason: string | null;
+    redemptionType: string | null;
+    offerCodeValue: string | null;
+    autoActivated: boolean;
+    replacedOfferId: string | null;
+  },
+) {
+  const {
+    saveAsDraft, qcPassed, offerId, title, merchantId, merchantBusinessName,
+    replacesOfferId, replacementReason, redemptionType, offerCodeValue,
+    autoActivated, replacedOfferId,
+  } = params;
+
+  if (offerCodeValue) {
+    await createAuditLog({
+      actorType: 'merchant',
+      actorId: merchantId,
+      action: "OFFER_CODE_GENERATED",
+      entityType: "MERCHANT_OFFER",
+      entityId: offerId,
+      metadata: { offerCode: offerCodeValue, redemptionType },
+    }, tx);
+  }
+
+  if (autoActivated) {
+    await createAuditLog({
+      actorType: 'merchant',
+      actorId: merchantId,
+      action: "EVERGREEN_OFFER_AUTO_ACTIVATED",
+      entityType: "MERCHANT_OFFER",
+      entityId: offerId,
+      metadata: {
+        title,
+        redemptionType: redemptionType ?? null,
+        offerCode: offerCodeValue ?? null,
+        replacedOfferId,
+      },
+    }, tx);
+    if (replacedOfferId) {
+      // Evidence on the replaced offer itself, so its own history shows why it left LIVE.
+      await createAuditLog({
+        actorType: 'merchant',
+        actorId: merchantId,
+        action: "OFFER_REPLACED",
+        entityType: "MERCHANT_OFFER",
+        entityId: replacedOfferId,
+        changes: { status: { from: 'LIVE', to: 'REPLACED' } },
+        metadata: { replacedByOfferId: offerId, reason: 'evergreen_auto_activation' },
+      }, tx);
+    }
+    return;
+  }
+
+  if (saveAsDraft || !qcPassed) return;
+
+  if (replacesOfferId) {
+    await tx.offerReplacementRequest.create({
+      data: {
+        currentOfferId: replacesOfferId,
+        newOfferId: offerId,
+        status: "AWAITING_APPROVAL",
+        reason: replacementReason ?? null,
+      },
+    });
+    await tx.actionQueueItem.create({
+      data: {
+        type: "OFFER_REPLACEMENT",
+        title: `Offer Replacement: ${title}`,
+        description: `Merchant ${merchantBusinessName} submitted a replacement offer`,
+        referenceId: merchantId,
+        merchantId,
+        referenceType: "merchant",
+        status: "PENDING",
+        priority: 1,
+        metadata: {
+          currentOfferId: replacesOfferId,
+          newOfferId: offerId,
+          reason: replacementReason ?? null,
+        },
+      },
+    });
+    await logReplacementAudit({
+      event: 'OFFER_REPLACEMENT_CREATED',
+      merchantId,
+      newOfferId: offerId,
+      currentOfferId: replacesOfferId,
+      reason: replacementReason ?? undefined,
+    }, tx);
+  } else {
+    // A brand-new offer can't already have a queue item, so no duplicate check is needed.
+    await tx.actionQueueItem.create({
+      data: {
+        type: "FIRST_OFFER_APPROVAL",
+        title: `Offer Approval: ${title}`,
+        description: `Merchant ${merchantBusinessName} submitted an offer for approval`,
+        referenceId: merchantId,
+        merchantId,
+        referenceType: "merchant",
+        status: "PENDING",
+        priority: 1,
+        metadata: { offerId },
+      },
+    });
+  }
+
+  await createAuditLog({
+    actorType: 'merchant',
+    actorId: merchantId,
+    action: "OFFER_SUBMITTED_FOR_APPROVAL",
+    entityType: "MERCHANT_OFFER",
+    entityId: offerId,
+    metadata: {
+      title,
+      replacesOfferId: replacesOfferId ?? null,
+      redemptionType: redemptionType ?? null,
+      offerCode: offerCodeValue ?? null,
+    },
+  }, tx);
+}
+
+/**
+ * Everything here is side-effect / notification work that the
  * merchant does NOT need to wait for — the offer is already safely
  * created and committed by the time this runs. Called without `await`
  * from the handler; all errors are caught and logged locally so they
@@ -185,23 +364,47 @@ async function firePostCreateSideEffects(params: {
   replacementReason: string | null;
   redemptionType: string | null;
   offerCodeValue: string | null;
+  autoActivated: boolean;
+  replacedOfferId?: string | null;
+  replacedOfferTitle?: string | null;
 }) {
   const {
     saveAsDraft, qcPassed, qcErrors, offerId, title,
     merchantId, merchantBusinessName, replacesOfferId,
-    replacementReason, redemptionType, offerCodeValue,
+    replacementReason, redemptionType, offerCodeValue, autoActivated,
+    replacedOfferId = null, replacedOfferTitle = null,
   } = params;
 
   try {
+    // Evergreen auto-activation: no action-queue item, no admin approval —
+    // the offer is already LIVE. Notify the merchant and all users.
+    if (autoActivated) {
+      if (redemptionType === 'IN_STORE_QR') {
+        ensureOfferQRCode(offerId).catch((err) =>
+          console.error('[MERCHANT OFFERS POST] Evergreen QR generation failed:', err),
+        );
+      }
+      // The merchant notice was already sent (awaited) before the response.
+      await notifyEvergreenBroadcast({ offerId, title, merchantId });
+      return;
+    }
+
     if (!saveAsDraft && !qcPassed) {
       const template = BUSINESS_NOTIFICATION_TEMPLATES.offerValidationFailed(title);
       await publishBusinessNotification({
         ...template,
         recipients: [{ role: 'merchant', id: merchantId }],
-        channels: channels('IN_APP'),
+        channels: channels('IN_APP', 'EMAIL'),
         referenceType: 'merchant_offer',
         referenceId: offerId,
         metadata: { validationErrors: qcErrors },
+        // Spec M-06 Offer failed checks.
+        email: mail.m06OfferFailedChecks({
+          ...(await merchantEmailBase(merchantId)),
+          offerId,
+          offerTitle: title,
+          failedRule: Object.values(qcErrors).join(' ') || 'The offer did not pass our automatic checks.',
+        }),
       });
       return;
     }
@@ -209,41 +412,6 @@ async function firePostCreateSideEffects(params: {
     if (saveAsDraft || !qcPassed) return;
 
     if (replacesOfferId) {
-      await prisma.offerReplacementRequest.create({
-        data: {
-          currentOfferId: replacesOfferId,
-          newOfferId: offerId,
-          status: "AWAITING_APPROVAL",
-          reason: replacementReason ?? null,
-        },
-      });
-
-      await prisma.actionQueueItem.create({
-        data: {
-          type: "OFFER_REPLACEMENT",
-          title: `Offer Replacement: ${title}`,
-          description: `Merchant ${merchantBusinessName} submitted a replacement offer`,
-          referenceId: merchantId,
-          merchantId,
-          referenceType: "merchant",
-          status: "PENDING",
-          priority: 1,
-          metadata: {
-            currentOfferId: replacesOfferId,
-            newOfferId: offerId,
-            reason: replacementReason ?? null,
-          },
-        },
-      });
-
-      await logReplacementAudit({
-        event: 'OFFER_REPLACEMENT_CREATED',
-        merchantId,
-        newOfferId: offerId,
-        currentOfferId: replacesOfferId,
-        reason: replacementReason ?? undefined,
-      });
-
       await notifyReplacement({
         event: 'SUBMITTED',
         merchantId,
@@ -258,29 +426,6 @@ async function firePostCreateSideEffects(params: {
         currentOfferId: replacesOfferId,
       }).catch((err) => console.error('Replacement admin notify failed', err));
     } else {
-      const existingItems = await prisma.actionQueueItem.findMany({
-        where: { referenceId: merchantId, type: 'FIRST_OFFER_APPROVAL', status: 'PENDING' },
-      });
-      const hasExisting = existingItems.some((i) => {
-        const meta = i.metadata as Record<string, unknown> | null;
-        return meta?.offerId === offerId;
-      });
-      if (!hasExisting) {
-        await prisma.actionQueueItem.create({
-          data: {
-            type: "FIRST_OFFER_APPROVAL",
-            title: `Offer Approval: ${title}`,
-            description: `Merchant ${merchantBusinessName} submitted an offer for approval`,
-            referenceId: merchantId,
-            merchantId,
-            referenceType: "merchant",
-            status: "PENDING",
-            priority: 1,
-            metadata: { offerId },
-          },
-        });
-      }
-
       const template = BUSINESS_NOTIFICATION_TEMPLATES.offerSubmitted(title);
       await publishBusinessToAdmins({
         ...template,
@@ -290,20 +435,6 @@ async function firePostCreateSideEffects(params: {
         metadata: { merchantId },
       });
     }
-
-    await createAuditLog({
-      actorType: 'merchant',
-      actorId: merchantId,
-      action: "OFFER_SUBMITTED_FOR_APPROVAL",
-      entityType: "MERCHANT_OFFER",
-      entityId: offerId,
-      metadata: {
-        title,
-        replacesOfferId: replacesOfferId ?? null,
-        redemptionType: redemptionType ?? null,
-        offerCode: offerCodeValue ?? null,
-      },
-    });
   } catch (err) {
     // Never let a notification/audit failure surface to the client —
     // the offer record itself already saved and committed successfully.
@@ -311,14 +442,6 @@ async function firePostCreateSideEffects(params: {
   }
 }
 
-function isEvergreenRange(startDate: Date | string, endDate: Date | string): boolean {
-  const start = new Date(startDate);
-  const end = new Date(endDate);
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) return false;
-  const threshold = new Date(start);
-  threshold.setFullYear(threshold.getFullYear() + 1);
-  return end >= threshold;
-}
 export async function GET(request: NextRequest) {
   try {
     triggerOfferExpiry() // background, never awaited
@@ -359,7 +482,7 @@ export async function GET(request: NextRequest) {
 
     const take = search ? Math.min(pageSize, 10) : pageSize;
 
-    const [allOffers, total, currentLive] = await Promise.all([
+    const [allOffers, total, currentLive, liveForPolicy] = await Promise.all([
       prisma.merchantOffer.findMany({
         where,
         orderBy: { createdAt: "desc" },
@@ -371,8 +494,12 @@ export async function GET(request: NextRequest) {
           isFlash: true,
           startDate: true,
           endDate: true,
+          updatedAt: true,
+          submittedAt: true,
+          redemption: { select: { redemptionType: true, configuration: true } },
           _count: { select: { redemptions: true } },
           replacesOffer: { select: { id: true, title: true } },
+          analytics: { select: { viewCount: true, saveCount: true } },
           pricing: { select: { configuration: true } },
           capacity: { select: { redeemedCount: true, maxRedemptions: true } },
           content: { select: { imageUrls: true } },
@@ -389,16 +516,31 @@ export async function GET(request: NextRequest) {
           pricing: { select: { configuration: true } },
         },
       }),
+      prisma.merchantOffer.findMany({
+        where: {
+          merchantId: merchant.id,
+          status: "LIVE",
+          startDate: { lte: new Date() },
+          AND: [notEndedBy(new Date())],
+          deletedAt: null,
+        },
+        select: { startDate: true, endDate: true, isForever: true, isFlash: true },
+      }),
     ]);
 
-    // Evergreen > flash > normal. Array.sort is stable, so the
-    // createdAt desc order is preserved inside each group.
-    const rank = (o: { evergreen: boolean; isFlash: boolean }) =>
+    // Flash/Regular offers can only be created while a live Evergreen exists.
+    // Only an Evergreen that is LIVE and inside its validity window qualifies.
+    const hasLiveForever = liveForPolicy.some(isForeverOffer);
+
+    // Status lifecycle first (Live → in review → needs action → ended), then
+    // Evergreen > flash > normal. Array.sort is stable, so the createdAt desc
+    // order is preserved inside each group.
+    const typeRank = (o: { evergreen: boolean; isFlash: boolean }) =>
       o.evergreen ? 0 : o.isFlash ? 1 : 2;
 
     const offers = allOffers
       .map((o) => ({ ...o, evergreen: isEvergreenRange(o.startDate, o.endDate) }))
-      .sort((a, b) => rank(a) - rank(b))
+      .sort((a, b) => offerStatusRank(a.status) - offerStatusRank(b.status) || typeRank(a) - typeRank(b))
       .slice((page - 1) * pageSize, (page - 1) * pageSize + take);
 
     const pendingReplacement = currentLive
@@ -440,6 +582,7 @@ export async function GET(request: NextRequest) {
       success: true,
       data: offers,
       currentLive,
+      hasLiveForever,
       pendingReplacement,
       pendingReplacementRequest,
       meta: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
@@ -455,6 +598,26 @@ export async function POST(request: NextRequest) {
     if (!merchant) return unauthorized();
 
     const body = await request.json();
+    if (typeof body?.redemptionCode === "string") body.redemptionCode = body.redemptionCode.trim().toUpperCase(); // ME-15
+    if (body?.saveAsDraft) { // ME-10: drafts may be incomplete; fill schema-required columns
+      if (!String(body.title ?? "").trim()) body.title = "Untitled draft";
+      if (!body.offerType) body.offerType = "percentage";
+      if (!body.startDate) body.startDate = new Date().toISOString();
+    }
+    const categoryLock = categoryLockError(body.categoryId, merchant.categoryId);
+    if (categoryLock) return categoryLock;
+    const assignedCategory = merchant.categoryId
+      ? await prisma.category.findFirst({
+          where: { id: merchant.categoryId, ...selectableCategoryWhere },
+          select: { id: true },
+        })
+      : null;
+    if (!assignedCategory && !body.saveAsDraft) {
+      return NextResponse.json(
+        { success: false, error: { code: "MISSING_CATEGORY", message: "Your business category must be assigned from the active platform categories before submitting an offer." } },
+        { status: 400 },
+      );
+    }
     console.log("[MERCHANT OFFERS POST] Incoming body keys:", Object.keys(body));
     console.log("[MERCHANT OFFERS POST] redemptionType:", body.redemptionType);
     console.log("[MERCHANT OFFERS POST] saveAsDraft:", body.saveAsDraft);
@@ -474,6 +637,7 @@ export async function POST(request: NextRequest) {
       isFeatured,
       isExclusive,
       isFlash,
+      isForever,
       maxRedemptions,
       startDate,
       endDate,
@@ -485,7 +649,8 @@ export async function POST(request: NextRequest) {
       replacesOfferId,
       replacementReason,
       saveAsDraft,
-      redemptionType,
+      confirmReplaceEvergreen,
+      redemptionType: requestedRedemptionType,
       bookingUrl,
       buyQuantity,
       buyItem,
@@ -494,9 +659,31 @@ export async function POST(request: NextRequest) {
       maxFreeItems,
     } = body;
 
-    if (!title || !offerType || !startDate || !endDate) {
+    // Channel (In-store / Online / Both) + branches; the channel decides redemptionType.
+    const branchSelection = parseBranchSelection(body);
+    if (!branchSelection.ok) return badRequest(branchSelection.error);
+    const redemptionType = branchSelection.value
+      ? channelRedemptionType(branchSelection.value.channel)
+      : requestedRedemptionType;
+    if (branchSelection.value) {
+      const branchError = await validateBranchSelection(merchant.id, branchSelection.value, {
+        forSubmit: !saveAsDraft,
+      });
+      if (branchError) return badRequest(branchError);
+      if (!saveAsDraft) {
+        const missing = await requiredBranchesError(merchant.id, branchSelection.value.channel);
+        if (missing) {
+          return NextResponse.json(
+            { success: false, error: { code: MISSING_BRANCHES_CODE, message: missing, field: "channel" } },
+            { status: 400 },
+          );
+        }
+      }
+    }
+
+    if (!saveAsDraft && (!title || !offerType || !startDate || (!endDate && !isForever))) {
       return badRequest(
-        "Missing required fields: title, offerType, startDate, endDate",
+        "Missing required fields: title, offerType, startDate, endDate (except Evergreen offers)",
       );
     }
 
@@ -511,11 +698,54 @@ export async function POST(request: NextRequest) {
       return badRequest("repeatAfterHours must be a positive number");
     }
 
+    // Hard business rule for flat offers: 0 < discount < minimum spend.
+    // Drafts may leave fields empty, but never save an invalid combination.
+    if (isFlatOfferType(body.offerType)) {
+      const flatError = firstFlatDiscountError(
+        validateFlatDiscount(
+          { discountValue: body.discountValue, minimumSpend: body.minimumSpend },
+          { requireAll: !saveAsDraft },
+        ),
+      );
+      if (flatError) return badRequest(flatError);
+    }
+    if (isPercentOfferType(body.offerType)) {
+      const pctError = firstPercentDiscountError(
+        validatePercentDiscount(
+          {
+            discountPercent: body.discountPercent,
+            minimumSpend: body.minimumSpend,
+            discountMax: body.discountMax,
+          },
+          { requireAll: !saveAsDraft },
+        ),
+      );
+      if (pctError) return badRequest(pctError);
+    }
+
+    const computedIsForever = Boolean(isForever) || isEvergreenRange(startDate, endDate);
+
     if (redemptionType === 'ONLINE_CODE' && !bookingUrl && !saveAsDraft) {
       return badRequest("Booking URL is required for ONLINE_CODE offers");
     }
+    if (
+      redemptionType === 'ONLINE_CODE' &&
+      typeof redemptionCode === 'string' &&
+      redemptionCode.trim() &&
+      !isValidOfferCode(redemptionCode.trim())
+    ) {
+      // Drafts skip runQualityChecks, so the format rule must be enforced here too.
+      return badRequest("3 to 13 letters and numbers", "redemptionCode");
+    }
     if (redemptionType === 'ONLINE_CODE' && !saveAsDraft && !String(redemptionCode ?? '').trim()) {
-      return badRequest("Offer code is required for ONLINE_CODE offers");
+      return badRequest("Offer code is required for ONLINE_CODE offers", "redemptionCode");
+    }
+    if (
+      redemptionType === 'ONLINE_CODE' &&
+      String(redemptionCode ?? '').trim() &&
+      (await isPromoCodeTakenByLiveOffer(String(redemptionCode), replacesOfferId || undefined))
+    ) {
+      return badRequest(PROMO_CODE_TAKEN_MESSAGE, "redemptionCode");
     }
     if (redemptionType === 'BOOKING_LINK' && !bookingUrl && !saveAsDraft) {
       return badRequest("Booking URL is required for BOOKING_LINK offers");
@@ -523,7 +753,7 @@ export async function POST(request: NextRequest) {
 
     // ── Validation reads: these gate creation, so they stay awaited.
     if (categoryId) {
-      const category = await prisma.category.findUnique({ where: { id: categoryId } });
+      const category = await prisma.category.findFirst({ where: { id: categoryId, ...selectableCategoryWhere } });
       if (!category) {
         return NextResponse.json(
           { success: false, error: { code: "INVALID_CATEGORY", message: "Selected category does not exist." } },
@@ -556,13 +786,64 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (!saveAsDraft) {
+      const liveOffers = await prisma.merchantOffer.findMany({
+        where: {
+          merchantId: merchant.id,
+          status: "LIVE",
+          AND: [notEndedBy(new Date())],
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          title: true,
+          startDate: true,
+          endDate: true,
+          isFlash: true,
+          isForever: true,
+          replacesOfferId: true,
+        },
+      });
+
+      // One LIVE Evergreen per account. A new Evergreen while one is LIVE
+      // needs the merchant's explicit confirmation (popup); once confirmed,
+      // the current one is deactivated and the new one goes LIVE.
+      const upcomingIsEvergreen = isEvergreenOffer({
+        isForever: computedIsForever,
+        isFlash: !!isFlash,
+        startDate,
+        endDate,
+      });
+      // Evergreens are branch-scoped; several may await approval or be live.
+      // Their overlapping branch ownership is resolved atomically on approval.
+      const currentEvergreen = null;
+
+      const evergreenError = validateMerchantForeverOfferPolicy({
+        liveOffers,
+        upcomingOffer: {
+          id: null,
+          startDate: startDate,
+          endDate: endDate,
+          isForever: computedIsForever,
+          isFlash: !!isFlash,
+        },
+        isReplacement: !!replacesOfferId,
+        replacementTargetId: replacesOfferId ?? null,
+      });
+
+      if (evergreenError) {
+        return badRequest(evergreenError);
+      }
+    }
+
     if (saveAsDraft) {
       const existingDraft = await prisma.merchantOffer.findFirst({
         where: {
           merchantId: merchant.id,
           deletedAt: null,
           status: { in: ['DRAFT', 'VALIDATION_FAILED', 'CHANGES_REQUESTED'] },
-          id: { not: body.excludeId ?? '' },
+          // id is a uuid column: '' is not a valid uuid, so only filter when set.
+          ...(body.excludeId ? { id: { not: body.excludeId } } : {}),
         },
       });
       if (existingDraft) {
@@ -577,11 +858,25 @@ export async function POST(request: NextRequest) {
 
     console.log('[MERCHANT OFFERS POST] qcResult.passed:', qcResult.passed);
 
+    // Evergreen (non-replacement) submissions go LIVE without admin approval.
+    // Flash / Regular / replacements keep the existing approval workflow.
+    // Status is always derived server-side — any client `status` is ignored.
+    const autoActivate =
+      !saveAsDraft &&
+      shouldAutoActivateEvergreen({
+        qcPassed: qcResult.passed,
+        isReplacement: !!replacesOfferId,
+        offer: { isForever: computedIsForever, isFlash: !!isFlash, startDate, endDate },
+      });
+
     const targetStatus = saveAsDraft
       ? "DRAFT"
-      : qcResult.passed
-        ? "AWAITING_APPROVAL"
-        : "VALIDATION_FAILED";
+      : !qcResult.passed
+        ? "VALIDATION_FAILED"
+        : autoActivate
+          ? "LIVE"
+          : "AWAITING_APPROVAL";
+    const activatedAt = new Date();
 
     // Offer code generation is needed to build the redemption config inside
     // the transaction below, so it must stay synchronous/awaited.
@@ -592,21 +887,35 @@ export async function POST(request: NextRequest) {
 
     // ── Step 1: create the record. Nothing here is optional — if this
     // fails, the client correctly gets an error.
+    let replacedEvergreen: { replacedOfferId: string | null; replacedOfferTitle: string | null } = {
+      replacedOfferId: null,
+      replacedOfferTitle: null,
+    };
     const offer = await prisma.$transaction(async (tx) => {
+      if (autoActivate) {
+        // Locks the merchant row and re-checks against committed data, so two
+        // concurrent Evergreen submissions can't both go LIVE. With the
+        // merchant's confirmation, the current LIVE Evergreen is set REPLACED.
+        replacedEvergreen = await assertEvergreenActivationAllowed(tx, merchant.id, null, {
+          confirmReplace: !!confirmReplaceEvergreen,
+        });
+      }
       const created = await tx.merchantOffer.create({
         data: {
           merchantId: merchant.id,
-          categoryId: categoryId ?? null,
+          categoryId: merchant.categoryId ?? null,
           title,
           offerType,
           isFeatured: !!isFeatured,
           isExclusive: !!isExclusive,
           isFlash: !!isFlash,
+          isForever: computedIsForever,
           // redemption: redemptionType ?? null,
           status: targetStatus,
           startDate: new Date(startDate),
-          endDate: new Date(endDate),
+          endDate: endDate ? new Date(endDate) : null,
           submittedAt: saveAsDraft ? null : new Date(),
+          ...(autoActivate ? { liveAt: activatedAt } : {}),
           replacesOfferId: replacesOfferId ?? null,
         },
       });
@@ -663,12 +972,21 @@ export async function POST(request: NextRequest) {
       if (repeatAfterHours.value != null) {
         redemptionConfig.repeatAfterHours = repeatAfterHours.value;
       }
+      const finalRedemptionConfig = branchSelection.value
+        ? withChannelDetails(withBranchSelection(redemptionConfig, branchSelection.value))
+        : redemptionConfig;
 
       await tx.offerRedemption.create({
         data: {
           offerId: created.id,
           redemptionType: redemptionType ?? null,
-          configuration: Object.keys(redemptionConfig).length > 0 ? (redemptionConfig as any) : null,
+          redemptionTypes: branchSelection.value
+            ? channelRedemptionTypes(branchSelection.value.channel)
+            : redemptionType
+              ? [redemptionType]
+              : [],
+          configuration:
+            Object.keys(finalRedemptionConfig).length > 0 ? (finalRedemptionConfig as any) : null,
           maxRedemptions: maxRedemptions ?? null,
           currentRedemptions: 0,
           daysOfWeek: daysOfWeek ?? [0, 1, 2, 3, 4, 5, 6],
@@ -701,10 +1019,38 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      // Queue items and audit rows are saved with the offer, not after the response.
+      await recordOfferCreate(tx, {
+        saveAsDraft: !!saveAsDraft,
+        qcPassed: qcResult.passed,
+        offerId: created.id,
+        title,
+        merchantId: merchant.id,
+        merchantBusinessName: merchant.businessName,
+        replacesOfferId: replacesOfferId ?? null,
+        replacementReason: replacementReason ?? null,
+        redemptionType: redemptionType ?? null,
+        offerCodeValue,
+        autoActivated: autoActivate,
+        replacedOfferId: replacedEvergreen.replacedOfferId,
+      });
+
       return created;
     }, { timeout: 15000, maxWait: 5000 });
 
     console.log('** Created offer with ID:', offer.id, 'Status:', offer.status);
+
+    // Evergreen go-live: the merchant notice (and first-time email) is awaited
+    // so a failed email can be reported back as `emailWarnings`.
+    const emailWarnings = autoActivate
+      ? collectEmailWarnings(await notifyEvergreenMerchant({
+          offerId: offer.id,
+          title,
+          merchantId: merchant.id,
+          replacedOfferId: replacedEvergreen.replacedOfferId,
+          replacedOfferTitle: replacedEvergreen.replacedOfferTitle,
+        }))
+      : [];
 
     // ── Step 2: build the response NOW. Everything below this point —
     // notifications, action queue items, replacement audit, offer-code
@@ -716,25 +1062,17 @@ export async function POST(request: NextRequest) {
         data: offer,
         qualityCheck: qcResult.passed ? "PASSED" : "FAILED",
         validationErrors: qcResult.errors,
+        autoActivated: autoActivate,
+        ...(autoActivate ? { message: EVERGREEN_LIVE_MESSAGE } : {}),
+        emailWarnings,
       },
       { status: 201 },
     );
 
-    // ── Step 3: fire notifications + audit log WITHOUT awaiting.
-    // Intentionally not `await`ed — errors are caught internally inside
+    // ── Step 3: fire notifications WITHOUT awaiting. Errors are caught inside
     // firePostCreateSideEffects and never affect the response above.
-    if (offerCodeValue) {
-      void createAuditLog({
-        actorType: 'merchant',
-        actorId: merchant.id,
-        action: "OFFER_CODE_GENERATED",
-        entityType: "MERCHANT_OFFER",
-        entityId: offer.id,
-        metadata: { offerCode: offerCodeValue, redemptionType },
-      }).catch((err) => console.error('[MERCHANT OFFERS POST] Offer code audit log failed:', err));
-    }
-
-    void firePostCreateSideEffects({
+    // after() keeps the work alive past the response on serverless hosts.
+    after(() => firePostCreateSideEffects({
       saveAsDraft: !!saveAsDraft,
       qcPassed: qcResult.passed,
       qcErrors: qcResult.errors,
@@ -746,10 +1084,22 @@ export async function POST(request: NextRequest) {
       replacementReason: replacementReason ?? null,
       redemptionType: redemptionType ?? null,
       offerCodeValue,
-    });
+      autoActivated: autoActivate,
+      replacedOfferId: replacedEvergreen.replacedOfferId,
+      replacedOfferTitle: replacedEvergreen.replacedOfferTitle,
+    }));
 
     return response;
   } catch (error) {
+    if (error instanceof EvergreenActivationError) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: { code: error.code, message: error.message, currentOffer: error.currentOffer },
+        },
+        { status: 409 },
+      );
+    }
     return internalError(error);
   }
 }
@@ -776,13 +1126,13 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const deletableStatuses = ['DRAFT', 'VALIDATION_FAILED', 'REJECTED', 'EXPIRED', 'REPLACED', 'AWAITING_APPROVAL', 'ARCHIVED'];
+    const deletableStatuses = ['DRAFT'];
 
     const offers = await prisma.merchantOffer.findMany({
       where: { id: { in: idList }, merchantId: merchant.id },
     });
 
-    const invalid = offers.filter((o) => !deletableStatuses.includes(o.status));
+    const invalid = offers.filter((o) => !deletableStatuses.includes(o.status) || o.liveAt);
     if (invalid.length > 0) {
       return NextResponse.json(
         {
@@ -798,28 +1148,28 @@ export async function DELETE(request: NextRequest) {
 
     const offerIds = offers.map(o => o.id);
 
-    await prisma.merchantOffer.updateMany({
-      where: { id: { in: offerIds }, merchantId: merchant.id },
-      data: {
-        deletedAt: new Date(),
-        deletedById: merchant.id,
-        deletedByRole: 'merchant',
-      },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.merchantOffer.updateMany({
+        where: { id: { in: offerIds }, merchantId: merchant.id },
+        data: {
+          deletedAt: new Date(),
+          deletedById: merchant.id,
+          deletedByRole: 'merchant',
+        },
+      });
 
-    // Fire-and-forget: audit logs for deletion don't need to block the response.
-    void Promise.all(
-      offers.map((offer) =>
-        createAuditLog({
+      // Sequential: a transaction client runs one query at a time.
+      for (const offer of offers) {
+        await createAuditLog({
           actorType: 'merchant',
           actorId: merchant.id,
           action: 'OFFER_DELETED',
           entityType: 'MERCHANT_OFFER',
           entityId: offer.id,
           metadata: { title: offer.title, previousStatus: offer.status },
-        }),
-      ),
-    ).catch((err) => console.error('[MERCHANT OFFERS DELETE] Audit log failed:', err));
+        }, tx);
+      }
+    });
 
     return NextResponse.json({ success: true, deleted: offers.length });
   } catch (error) {

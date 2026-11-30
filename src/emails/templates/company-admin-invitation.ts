@@ -35,15 +35,15 @@ export function renderCompanyAdminInvitationTemplate(
 </table>
 
 <p style="color: #374151; font-size: 16px; line-height: 1.6; margin: 0 0 24px 0;">
-  <a href="${data.loginUrl}" style="display: inline-block; background-color: #16a34a; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-size: 16px; font-weight: 600;">Go to Dashboard</a>
+  <a href="${data.loginUrl}" style="display: inline-block; background-color: #16a34a; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-size: 16px; font-weight: 600;">Set Your Password</a>
 </p>
 
 <p style="color: #374151; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">
-  You can access your administrator account using the link above.
+  Use the link above to set your password. The link can be used once and expires after 72 hours; ask your administrator to resend it if it expires. After that, you can sign in to your administrator dashboard.
 </p>
 
 <p style="color: #6b7280; font-size: 14px; line-height: 1.5; margin: 0;">
-  Support: <a href="mailto:${process.env.SUPPORT_EMAIL || 'support@example.com'}" style="color: #16a34a;">${process.env.SUPPORT_EMAIL || 'support@example.com'}</a>
+  Support: <a href="mailto:${process.env.SUPPORT_EMAIL || 'hello@perksandmore.com'}" style="color: #16a34a;">${process.env.SUPPORT_EMAIL || 'hello@perksandmore.com'}</a>
 </p>`
 
   return renderTemplate('Welcome to the Platform', bodyHtml)

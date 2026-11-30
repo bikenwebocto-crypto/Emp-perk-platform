@@ -8,9 +8,13 @@ import {
   hasDuplicateAddress,
   isSignificantLocationChange,
   DEFAULT_OPENING_HOURS,
+  PHYSICAL_BRANCH_TYPES,
 } from '@/lib/branch-helpers'
 import { createAuditLog } from '@/services/audit-log.service'
 import { channels, publishBusinessNotification } from '@/services/business-notification.service'
+import { EVERGREEN_BRANCH_LINK_CODE } from '@/lib/offers/channel'
+import { applyEvergreenBranchLink, parseEvergreenLinkChoice } from '@/lib/offers/channel.server'
+import { getBranchCoverageStatuses } from '@/lib/offers/visible-merchants'
 
 function unauthorized() {
   return NextResponse.json(
@@ -60,8 +64,11 @@ export async function GET(request: NextRequest) {
       where.isActive = false
     }
 
-    if (type && type !== 'ALL') {
-      where.branchType = type as 'IN_STORE' | 'ONLINE'
+    if (type === 'PHYSICAL') {
+      // In-store stores, including ones that also sell online (BOTH).
+      where.branchType = { in: [...PHYSICAL_BRANCH_TYPES] }
+    } else if (type && type !== 'ALL') {
+      where.branchType = type as 'IN_STORE' | 'ONLINE' | 'BOTH'
     }
 
     if (!includeClosed) {
@@ -119,9 +126,13 @@ export async function GET(request: NextRequest) {
       ],
     })
 
+    // Whether each branch is covered by the LIVE Evergreen (= shown in the employee app).
+    const { evergreen, statuses } = await getBranchCoverageStatuses(merchant.id, branches)
+
     return NextResponse.json({
       success: true,
-      data: branches,
+      data: branches.map((b) => ({ ...b, evergreenCoverage: statuses.get(b.id) ?? 'NO_EVERGREEN' })),
+      meta: { liveEvergreen: evergreen },
     })
   } catch (error) {
     return internalError(error)
@@ -158,9 +169,11 @@ export async function POST(request: NextRequest) {
       wheelchairAccess,
       landmark,
       description,
+      websiteUrl,
     } = body
 
     const validation = validateBranchInput({
+      websiteUrl,
       name,
       addressLine1,
       city,
@@ -184,9 +197,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (branchType === 'IN_STORE') {
+    if (branchType === 'IN_STORE' || branchType === 'BOTH') {
       const existingAddresses = await prisma.merchantBranch.findMany({
-        where: { merchantId: merchant.id, deletedAt: null, branchType: 'IN_STORE' },
+        where: { merchantId: merchant.id, deletedAt: null, branchType: { in: [...PHYSICAL_BRANCH_TYPES] } },
         select: { id: true, addressLine1: true, city: true, state: true, postalCode: true, country: true },
       })
       if (
@@ -201,14 +214,39 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // One-perk rule: if the live Evergreen covers only chosen branches, the
+    // merchant must choose to link this branch to it or leave it hidden.
+    const evergreenLink = parseEvergreenLinkChoice(body)
+    const linkCheck = await applyEvergreenBranchLink(
+      merchant.id,
+      { id: null, branchType: branchType ?? 'IN_STORE' },
+      evergreenLink,
+      { dryRun: true },
+    )
+    if (linkCheck.status === 'LINK_REQUIRED') {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: EVERGREEN_BRANCH_LINK_CODE,
+            message: linkCheck.message,
+            evergreenOffer: linkCheck.evergreen,
+          },
+        },
+        { status: 409 },
+      )
+    }
+
+    // The branch, its audit rows and the Evergreen link are saved together.
+    const { branch, link } = await prisma.$transaction(async (tx) => {
     if (isPrimary === true) {
-      await prisma.merchantBranch.updateMany({
+      await tx.merchantBranch.updateMany({
         where: { merchantId: merchant.id, isPrimary: true, deletedAt: null },
         data: { isPrimary: false },
       })
     }
 
-    const branch = await prisma.merchantBranch.create({
+    const branch = await tx.merchantBranch.create({
       data: {
         merchantId: merchant.id,
         name: name.trim(),
@@ -233,6 +271,7 @@ export async function POST(request: NextRequest) {
         wheelchairAccess: Boolean(wheelchairAccess),
         landmark: landmark ?? null,
         description: description ?? null,
+        websiteUrl: typeof websiteUrl === 'string' && websiteUrl.trim() ? websiteUrl.trim() : null,
         status: 'ACTIVE',
         isActive: true,
       },
@@ -245,6 +284,21 @@ export async function POST(request: NextRequest) {
       entityType: 'merchant_branch',
       entityId: branch.id,
       changes: { branchName: branch.name, branchType: branch.branchType, isPrimary: branch.isPrimary } as any,
+    }, tx)
+
+    const link = await applyEvergreenBranchLink(merchant.id, branch, evergreenLink, { client: tx })
+    if (link.status === 'LINKED') {
+      await createAuditLog({
+        actorType: 'merchant',
+        actorId: merchant.id,
+        action: 'BRANCH_LINKED_TO_EVERGREEN',
+        entityType: 'merchant_offer',
+        entityId: link.evergreen.id,
+        changes: { branchId: branch.id, branchName: branch.name } as any,
+      }, tx)
+    }
+
+    return { branch, link }
     })
 
     await publishBusinessNotification({
@@ -259,7 +313,15 @@ export async function POST(request: NextRequest) {
       metadata: { merchantId: merchant.id },
     })
 
-    return NextResponse.json({ success: true, data: branch, message: 'Branch created' }, { status: 201 })
+    return NextResponse.json(
+      {
+        success: true,
+        data: branch,
+        message: link.message ? `Branch created. ${link.message}` : 'Branch created',
+        evergreenCoverage: link.status,
+      },
+      { status: 201 },
+    )
   } catch (error: any) {
     if (error?.code === 'P2002') {
       return badRequest('A branch with these details already exists')

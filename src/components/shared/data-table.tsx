@@ -3,12 +3,13 @@ import { useState, useCallback, useMemo } from 'react'
 import {
   useReactTable,
   getCoreRowModel,
+  getSortedRowModel,
   flexRender,
   type SortingState,
   type RowSelectionState,
   type ColumnDef as TanStackColumnDef,
 } from '@tanstack/react-table'
-import { ChevronUp, ChevronDown, ChevronsUpDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronUp, ChevronDown, ChevronsUpDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -57,9 +58,10 @@ function toTanStackCols<T>(columns: ColumnDef<T>[], selectable: boolean, onRowCl
   for (const col of columns) {
     result.push({
       id: col.key,
-      accessorKey: col.key,
+      accessorFn: (row: T) => (col.sortValue ? col.sortValue(row) : (row as Record<string, unknown>)[col.key]) as any,
       header: col.header,
-      enableSorting: col.sortable !== false,
+      enableSorting: col.sortable !== false && col.header !== '',
+      sortUndefined: 'last',
       size: col.width ? parseInt(col.width) : undefined,
       cell: col.render ? (info) => col.render!(info.row.original) : undefined,
       meta: { align: col.align } as TanStackMeta,
@@ -133,7 +135,9 @@ export function DataTable<T extends Record<string, unknown>>({
     data,
     columns,
     getCoreRowModel: getCoreRowModel(),
-    manualSorting: true,
+    // Server sorts when the parent controls sorting; otherwise sort the loaded rows client-side.
+    getSortedRowModel: isExternallySorted ? undefined : getSortedRowModel(),
+    manualSorting: isExternallySorted,
     manualPagination: true,
     enableRowSelection: selectable,
     enableSorting: sortable,
@@ -277,29 +281,56 @@ export function DataTable<T extends Record<string, unknown>>({
         </table>
       </div>
 
-      {pagination && totalPages > 1 && (
-        <div className="flex items-center justify-center border-t pt-3">
-           <div className="flex items-center gap-1">
-            <Button
-              variant="outline"
-            size="sm"
-               disabled={isLoading || pagination.page <= 1}
-               onClick={() => pagination.onPageChange(pagination.page - 1)}
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-           </div>
+      {pagination && (
+        <div className="mt-3 flex items-center justify-between border-t pt-3">
           <p className="text-xs text-muted-foreground">
-            Page {pagination.page} of {totalPages} ({pagination.total} total)
+            {pagination.total === 0
+              ? '0 records'
+              : `${(pagination.page - 1) * pagination.pageSize + 1}-${Math.min(pagination.page * pagination.pageSize, pagination.total)} of ${pagination.total} records`}
           </p>
           <div className="flex items-center gap-1">
             <Button
-               variant="outline"
-            size="sm"
-               disabled={isLoading || pagination.page >= totalPages}
-               onClick={() => pagination.onPageChange(pagination.page + 1)}
+              variant="outline"
+              size="sm"
+              disabled={isLoading || pagination.page <= 1}
+              onClick={() => pagination.onPageChange(1)}
+              aria-label="First page"
+              title="First page"
+            >
+              <ChevronsLeft className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isLoading || pagination.page <= 1}
+              onClick={() => pagination.onPageChange(pagination.page - 1)}
+              aria-label="Previous page"
+              title="Previous page"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="px-2 text-xs text-muted-foreground">
+              Page {pagination.page} of {Math.max(1, totalPages)}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isLoading || pagination.page >= totalPages}
+              onClick={() => pagination.onPageChange(pagination.page + 1)}
+              aria-label="Next page"
+              title="Next page"
             >
               <ChevronRight className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isLoading || pagination.page >= totalPages}
+              onClick={() => pagination.onPageChange(totalPages)}
+              aria-label="Last page"
+              title="Last page"
+            >
+              <ChevronsRight className="h-4 w-4" />
             </Button>
           </div>
         </div>

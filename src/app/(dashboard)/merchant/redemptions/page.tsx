@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
+import { InfoTip } from "@/components/ui/info-tip";
 import { PageHeader } from "@/components/shared/page-header";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { showToast } from "@/hooks/use-toast";
@@ -23,11 +24,14 @@ import {
   Receipt,
 } from "lucide-react";
 import Link from "next/link";
+import { useMerchantBranches } from "@/hooks/queries/use-merchant-branches";
 import {
   METHOD_LABELS,
   type RedemptionStatus,
   type RedemptionMethod,
 } from "@/lib/redemption-status";
+import { useTableSort } from "@/hooks/use-table-sort";
+import { SortableTh } from "@/components/shared/sortable-th";
 
 interface RedemptionRow {
   id: string;
@@ -65,6 +69,8 @@ interface Metrics {
   today: number;
   thisWeek: number;
   thisMonth: number;
+  lastRedeemedAt: string | null;
+  periodStarts: { today: string; thisWeek: string; thisMonth: string };
   topOffer: { offerId: string; title: string; redemptions: number } | null;
   topBranch: {
     branchId: string | null;
@@ -91,6 +97,8 @@ interface ApiResponse {
   }[];
   meta: { page: number; pageSize: number; total: number; totalPages: number };
 }
+
+const EMPTY_ROWS: RedemptionRow[] = [];
 
 async function fetchRedemptions(params: URLSearchParams): Promise<ApiResponse> {
   const res = await fetch(`/api/merchant/redemptions?${params.toString()}`);
@@ -150,6 +158,11 @@ function formatExpiryDate(iso: string | null) {
     month: "short",
     year: "numeric",
   }).format(new Date(iso));
+}
+
+function zeroReason(period: string, lastRedeemedAt: string | null) {
+  if (!lastRedeemedAt) return "No offers have been redeemed yet.";
+  return `No redemptions ${period}. Last one was on ${formatExpiryDate(lastRedeemedAt)}.`;
 }
 
 function mapErrorCode(code: string) {
@@ -249,6 +262,7 @@ export default function MerchantRedemptionsPage() {
   const params = new URLSearchParams();
   params.set("page", String(page));
   params.set("pageSize", "25");
+  params.set("includeMetrics", "true");
   if (search) params.set("q", search);
   if (status) params.set("status", status);
   if (from) params.set("from", from);
@@ -258,6 +272,34 @@ export default function MerchantRedemptionsPage() {
     queryKey: ["merchant-redemptions", params.toString()],
     queryFn: () => fetchRedemptions(params),
   });
+
+  // Branch widgets only make sense once in-store redemptions are tied to a branch.
+  const hasBranchData = (data?.topBranches?.length ?? 0) > 0;
+
+  // Warn the merchant when they have no active branch to redeem at.
+  const { data: activeBranches } = useMerchantBranches({ status: "active" });
+  const noActiveBranch =
+    Array.isArray(activeBranches?.data) && activeBranches.data.length === 0;
+
+  const num = (v: number | string | null | undefined) => (v == null ? null : Number(v));
+  const rowSort = useTableSort<RedemptionRow>(data?.data ?? EMPTY_ROWS, {
+    code: (r) => r.redemptionCode,
+    employee: (r) => `${r.employee?.firstName ?? ""} ${r.employee?.lastName ?? ""}`.trim(),
+    company: (r) => r.company?.name,
+    offer: (r) => r.offer?.title,
+    branch: (r) => r.branch?.name,
+    method: (r) => methodLabel(r),
+    // "Unlimited" (null) sorts as the largest value
+    limit: (r) => (r.offerLimit == null ? Number.MAX_SAFE_INTEGER : r.offerLimit),
+    redeemed: (r) => r.offerRedeemed,
+    remaining: (r) => (r.offerRemaining == null ? Number.MAX_SAFE_INTEGER : r.offerRemaining),
+    offerStatus: (r) => r.offerCapacityStatus,
+    status: (r) => r.status,
+    discount: (r) => num(r.discountAmount),
+    savings: (r) => num(r.savingsAmount),
+    date: (r) => new Date(r.redeemedAt).getTime(),
+  });
+  const sortProps = { activeKey: rowSort.sortKey, dir: rowSort.sortDir, onSort: rowSort.toggleSort };
 
   const updateStatus = useMutation({
     mutationFn: async ({
@@ -365,154 +407,64 @@ export default function MerchantRedemptionsPage() {
         description="Track who redeemed your offers, where, and when"
       />
 
+      {noActiveBranch && (
+        <Alert variant="warning" title="No active branch">
+          <p className="mt-1 text-sm">
+            Your branch is not active. You need at least one active branch for
+            redemptions.{" "}
+            <Link href="/merchant/branches" className="font-medium underline">
+              Manage branches
+            </Link>
+          </p>
+        </Alert>
+      )}
+
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardContent className="flex items-center gap-3 p-4">
-            <ShoppingBag className="h-8 w-8 text-blue-600" />
-            <div>
-              <p className="text-xs text-muted-foreground">Today</p>
-              <p className="text-2xl font-bold">{data?.metrics?.today ?? 0}</p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-center gap-3 p-4">
-            <TrendingUp className="h-8 w-8 text-green-600" />
-            <div>
-              <p className="text-xs text-muted-foreground">This Week</p>
-              <p className="text-2xl font-bold">
-                {data?.metrics?.thisWeek ?? 0}
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-center gap-3 p-4">
-            <Award className="h-8 w-8 text-amber-600" />
-            <div>
-              <p className="text-xs text-muted-foreground">This Month</p>
-              <p className="text-2xl font-bold">
-                {data?.metrics?.thisMonth ?? 0}
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-center gap-3 p-4">
-            <MapPin className="h-8 w-8 text-purple-600" />
-            <div>
-              <p className="text-xs text-muted-foreground">Top Branch</p>
-              <p className="truncate text-sm font-semibold">
-                {data?.metrics?.topBranch?.name ?? "—"}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {data?.metrics?.topBranch?.redemptions ?? 0} redemptions
-              </p>
-            </div>
-          </CardContent>
-        </Card>
+        {(
+          [
+            { key: "today", label: "Today", period: "today", Icon: ShoppingBag, color: "text-blue-600" },
+            { key: "thisWeek", label: "This Week", period: "in the last 7 days", Icon: TrendingUp, color: "text-green-600" },
+            { key: "thisMonth", label: "This Month", period: "this month", Icon: Award, color: "text-amber-600" },
+          ] as const
+        ).map(({ key, label, period, Icon, color }) => {
+          const value = data?.metrics?.[key] ?? 0;
+          return (
+            <Card key={key}>
+              <CardContent className="flex items-center gap-3 p-4">
+                <Icon className={`h-8 w-8 shrink-0 ${color}`} />
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">{label}</p>
+                  <p className="text-2xl font-bold">{value}</p>
+                  {data?.metrics && value === 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      {zeroReason(period, data.metrics.lastRedeemedAt)}
+                    </p>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })}
+        {hasBranchData && (
+          <Card>
+            <CardContent className="flex items-center gap-3 p-4">
+              <MapPin className="h-8 w-8 text-purple-600" />
+              <div>
+                <p className="text-xs text-muted-foreground">Top Branch</p>
+                <p className="truncate text-sm font-semibold">
+                  {data?.metrics?.topBranch?.name}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {data?.metrics?.topBranch?.redemptions ?? 0} redemptions
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )}
       </div>
 
-      <div className="grid gap-2 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Voucher Verification</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Redemption Code</label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  placeholder="Enter redemption code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleVerify();
-                  }}
-                  disabled={isVerifying}
-                  className="sm:flex-1"
-                />
-                <Button
-                  onClick={handleVerify}
-                  disabled={isVerifying || !code.trim()}
-                >
-                  {isVerifying ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Verifying...
-                    </>
-                  ) : (
-                    "Verify Code"
-                  )}
-                </Button>
-              </div>
-              {validationError && (
-                <p className="text-xs text-destructive">{validationError}</p>
-              )}
-            </div>
-
-            {verificationError && (
-              <Alert
-                variant="error"
-                title={verificationError.title}
-                description={verificationError.message}
-              />
-            )}
-
-            {redeemSuccess && (
-              <Alert variant="success" title="Reward Redeemed Successfully">
-                <p className="mt-2 text-sm">
-                  The redemption has been completed and notification emails have been sent.
-                </p>
-              </Alert>
-            )}
-
-            {verificationResult && !redeemSuccess && (
-              <>
-                <Alert variant="success" title="✓ Code Valid">
-                  <div className="mt-2 space-y-1 text-sm">
-                    <p>
-                      <strong>Voucher:</strong>{" "}
-                      {verificationResult.voucher.title}
-                    </p>
-                    <p>
-                      <strong>Merchant:</strong>{" "}
-                      {verificationResult.voucher.merchant}
-                    </p>
-                    <p>
-                      <strong>Expires:</strong>{" "}
-                      {formatExpiryDate(verificationResult.voucher.expiresAt)}
-                    </p>
-                    <p>
-                      <strong>Status:</strong> Eligible for Redemption
-                    </p>
-                  </div>
-                </Alert>
-                <Button
-                  onClick={handleRedeem}
-                  disabled={isRedeeming}
-                  className="w-full sm:w-auto"
-                >
-                  {isRedeeming ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Marking...
-                    </>
-                  ) : (
-                    "Mark Redeemed"
-                  )}
-                </Button>
-                {redeemError && (
-                  <Alert
-                    variant="error"
-                    title={redeemError.title}
-                    description={redeemError.message}
-                  />
-                )}
-              </>
-            )}
-          </CardContent>
-        </Card>
+      {/* No "Verify a code" panel in V1: the virtual card needs no merchant check. */}
+      <div className={`grid gap-2 ${hasBranchData ? "lg:grid-cols-2" : ""}`}>
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Top Performing Offers</CardTitle>
@@ -542,14 +494,14 @@ export default function MerchantRedemptionsPage() {
             )}
           </CardContent>
         </Card>
+        {hasBranchData && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Top Branches</CardTitle>
           </CardHeader>
           <CardContent>
-            {data?.topBranches && data.topBranches.length > 0 ? (
               <ul className="space-y-2">
-                {data.topBranches.map((b, i) => (
+                {data!.topBranches.map((b, i) => (
                   <li
                     key={b.branchId ?? "online"}
                     className="flex items-center justify-between rounded-md border p-2 text-sm"
@@ -564,13 +516,9 @@ export default function MerchantRedemptionsPage() {
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No branch data yet.
-              </p>
-            )}
           </CardContent>
         </Card>
+        )}
       </div>
 
       <Card>
@@ -679,25 +627,25 @@ export default function MerchantRedemptionsPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b text-left text-xs text-muted-foreground">
-                      <th className="p-2">Code</th>
-                      <th className="p-2">Employee</th>
-                      <th className="p-2">Company</th>
-                      <th className="p-2">Offer</th>
-                      <th className="p-2">Branch</th>
-                      <th className="p-2">Method</th>
-                      <th className="p-2 text-right">Limit</th>
-                      <th className="p-2 text-right">Redeemed</th>
-                      <th className="p-2 text-right">Remaining</th>
-                      <th className="p-2">Offer Status</th>
-                      <th className="p-2">Status</th>
-                      <th className="p-2 text-right">Discount</th>
-                      <th className="p-2 text-right">Savings</th>
-                      <th className="p-2">Date</th>
+                      <SortableTh label="Code" sortKey="code" {...sortProps} className="p-2" />
+                      <SortableTh label="Employee" sortKey="employee" {...sortProps} className="p-2" />
+                      <SortableTh label="Company" sortKey="company" {...sortProps} className="p-2" />
+                      <SortableTh label="Offer" sortKey="offer" {...sortProps} className="p-2" />
+                      <SortableTh label="Branch" sortKey="branch" {...sortProps} className="p-2" />
+                      <SortableTh label="Method" sortKey="method" {...sortProps} className="p-2" />
+                      <SortableTh label="Limit" sortKey="limit" {...sortProps} className="p-2 text-right" align="right" />
+                      <SortableTh label="Redeemed" sortKey="redeemed" {...sortProps} className="p-2 text-right" align="right" />
+                      <SortableTh label="Remaining" sortKey="remaining" {...sortProps} className="p-2 text-right" align="right" />
+                      <SortableTh label="Offer Status" sortKey="offerStatus" {...sortProps} className="p-2" />
+                      <SortableTh label="Status" sortKey="status" {...sortProps} className="p-2" />
+                      <SortableTh label="Discount" sortKey="discount" {...sortProps} className="p-2 text-right" align="right" />
+                      <SortableTh label="Savings" sortKey="savings" {...sortProps} className="p-2 text-right" align="right" />
+                      <SortableTh label="Date" sortKey="date" {...sortProps} className="p-2" />
                       <th className="p-2">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {data.data.map((r) => (
+                    {rowSort.sorted.map((r) => (
                       <tr key={r.id} className="border-b hover:bg-muted/30">
                         <td className="p-2 font-mono text-xs">
                           {r.redemptionCode}
@@ -752,7 +700,7 @@ export default function MerchantRedemptionsPage() {
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLES[r.status]}`}
                           >
-                            {r.status}
+                            {r.status.charAt(0) + r.status.slice(1).toLowerCase()}
                           </span>
                         </td>
                         <td className="p-2 text-right">

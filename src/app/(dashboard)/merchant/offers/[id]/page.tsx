@@ -1,8 +1,9 @@
 'use client'
 import { use, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { useMerchantOfferById, useDeleteMerchantOffer, useRevokeMerchantOffer } from '@/hooks/queries/use-merchant-offers'
+import { useMerchantOfferById, useRevokeMerchantOffer } from '@/hooks/queries/use-merchant-offers'
+import { branchSelectionFromConfig, OFFER_CHANNELS } from '@/lib/offers/channel'
+import { OFFER_FREQUENCY_OPTIONS, repeatHoursToFrequency } from '@/lib/offers/frequency'
 import { StatusBadge } from '@/components/shared/status-badge'
 import { OfferStatusTimeline } from '@/components/shared/offer-status-timeline'
 import { OfferPreviewSection } from '@/components/merchant/offers/OfferPreviewSection'
@@ -17,7 +18,7 @@ import {
   ArrowLeft,
   Pencil,
   RefreshCw,
-  Trash2,
+  Copy,
   Download,
   Printer,
   QrCode,
@@ -51,7 +52,6 @@ import {
   Receipt,
 } from 'lucide-react'
 
-const DELETABLE_STATUSES = ['DRAFT', 'VALIDATION_FAILED', 'REJECTED', 'EXPIRED', 'REPLACED', 'AWAITING_APPROVAL', 'CHANGES_REQUESTED', 'ARCHIVED']
 const EDITABLE_STATUSES = ['DRAFT', 'VALIDATION_FAILED', 'CHANGES_REQUESTED', 'AWAITING_APPROVAL']
 
 const statusLabels: Record<string, string> = {
@@ -79,17 +79,15 @@ const offerTypeConfig: Record<string, { label: string; icon: any; gradient: stri
 
 const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-function formatDate(date: string | Date) {
+function formatDate(date: string | Date | null) {
   if (!date) return '-'
-  return new Date(date).toLocaleDateString('en-US', {
-    year: 'numeric', month: 'long', day: 'numeric',
-  })
+  return new Date(date).toLocaleDateString('en-GB')
 }
 
 function formatDateTime(date: string | Date) {
   if (!date) return '-'
-  return new Date(date).toLocaleDateString('en-US', {
-    year: 'numeric', month: 'long', day: 'numeric',
+  return new Date(date).toLocaleString('en-GB', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
     hour: '2-digit', minute: '2-digit',
   })
 }
@@ -112,10 +110,7 @@ function formatRelativeTime(date: string | Date) {
 export default function OfferDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
   const { data, isLoading, error } = useMerchantOfferById(id)
-  const deleteOffer = useDeleteMerchantOffer()
   const revokeOffer = useRevokeMerchantOffer()
-  const router = useRouter()
-  const [deleteOpen, setDeleteOpen] = useState(false)
   const [revokeOpen, setRevokeOpen] = useState(false)
   const [revokeReason, setRevokeReason] = useState('')
 
@@ -157,7 +152,25 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
   const percent = pricingConfig.percent as number | undefined
   const minimumSpend = pricingConfig.minimumSpend as number | undefined
   const maximumDiscount = pricingConfig.maximumDiscount as number | undefined
-  const redemptionCode = redemptionConfig.code as string | undefined
+  const selection = branchSelectionFromConfig(offer.redemption?.redemptionType, offer.redemption?.configuration)
+  const channelLabel = offer.redemption ? OFFER_CHANNELS.find((c) => c.value === selection.channel)?.label : undefined
+  const branchesLabel = !offer.redemption
+    ? undefined
+    : selection.channel === 'ONLINE'
+      ? 'Online only'
+      : selection.allBranches
+        ? 'All branches'
+        : `${selection.branchIds.length} branch${selection.branchIds.length === 1 ? '' : 'es'}`
+  const frequency = repeatHoursToFrequency(
+    (offer as { repeatAfterHours?: number | string | null }).repeatAfterHours ??
+      (redemptionConfig.repeatAfterHours as number | string | undefined),
+  )
+  const frequencyOption = OFFER_FREQUENCY_OPTIONS.find((o) => o.value === frequency)
+  const frequencyLabel = frequencyOption
+    ? frequencyOption.value === 'UNLIMITED' ? 'Unlimited' : `${frequencyOption.label} per employee`
+    : undefined
+  // In-store (virtual card) offers have no redemption code to show.
+  const redemptionCode = selection.channel === 'IN_STORE' ? undefined : (redemptionConfig.code as string | undefined)
   const redemptionInstructions = redemptionConfig.instructions as string | undefined
   const bookingUrl = redemptionConfig.bookingUrl as string | undefined
   const qrCodeUrl = redemptionConfig.qrCodeUrl as string | undefined
@@ -192,8 +205,8 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
               <StatusBadge
                 status={offer.status}
                 label={
-                  offer.status === 'ARCHIVED' && offer.review?.reviewNotes
-                    ? 'Revoked'
+                  offer.status === 'ARCHIVED' && offer.review?.reviewNotes && offer.isFlash
+                    ? 'Ended early'
                     : statusLabels[offer.status]
                 }
               />
@@ -255,29 +268,24 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
             {offer.status === 'LIVE' && (
               <>
                 <Link href={`/merchant/offers/${offer.id}/replace`}>
+                  <Button size="sm" className="gap-1.5"><RefreshCw className="h-4 w-4" /> Replace offer</Button>
+                </Link>
+                <Link href={`/merchant/offers/${offer.id}/duplicate`}>
                   <Button size="sm" variant="outline" className="gap-1.5">
-                    <RefreshCw className="h-4 w-4" /> Replace
+                    <Copy className="h-4 w-4" /> Duplicate
                   </Button>
                 </Link>
+                {offer.isFlash && !offer.isForever && (
                 <Button
                   size="sm"
                   variant="outline"
                   className="gap-1.5 border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700"
                   onClick={() => setRevokeOpen(true)}
                 >
-                  <Ban className="h-4 w-4" /> Revoke
+                  <Ban className="h-4 w-4" /> End flash offer early
                 </Button>
+                )}
               </>
-            )}
-            {DELETABLE_STATUSES.includes(offer.status) && (
-              <Button
-                size="sm"
-                variant="destructive"
-                className="gap-1.5"
-                onClick={() => setDeleteOpen(true)}
-              >
-                <Trash2 className="h-4 w-4" /> Delete
-              </Button>
             )}
           </div>
         </div>
@@ -316,6 +324,7 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
           gradient="from-amber-500 to-orange-600"
           label="Days Remaining"
           value={(() => {
+            if (!offer.endDate) return "∞"
             const end = new Date(offer.endDate)
             const now = new Date()
             const diff = Math.ceil((end.getTime() - now.getTime()) / 86400000)
@@ -386,20 +395,41 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
                 <p className="mt-1 text-sm text-red-700 dark:text-red-300">{offer.review.rejectionReason}</p>
               </div>
             )}
-            {offer.review?.adminNote && (
-              <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 dark:border-blue-900/50 dark:bg-blue-950/30">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
-                  <Info className="h-3.5 w-3.5" />
-                  Admin Note
+            {(() => {
+              // Full remark history from the admin review (newest first); fall
+              // back to the single adminNote for offers without queue remarks.
+              const remarks: { text: string; at: string }[] =
+                (offer as { adminRemarks?: { text: string; at: string }[] }).adminRemarks ?? []
+              if (remarks.length === 0 && !offer.review?.adminNote) return null
+              return (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 dark:border-blue-900/50 dark:bg-blue-950/30">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
+                    <Info className="h-3.5 w-3.5" />
+                    Admin Remarks{remarks.length > 0 && ` (${remarks.length})`}
+                  </div>
+                  {remarks.length > 0 ? (
+                    <ul className="mt-2 space-y-2">
+                      {remarks.map((r, i) => (
+                        <li
+                          key={`${r.at}-${i}`}
+                          className="border-b border-blue-200/70 pb-2 last:border-0 last:pb-0 dark:border-blue-900/50"
+                        >
+                          <p className="whitespace-pre-wrap break-words text-sm text-blue-700 dark:text-blue-300">{r.text}</p>
+                          <p className="mt-0.5 text-xs text-blue-600/70 dark:text-blue-400/70">{formatDateTime(r.at)}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-sm text-blue-700 dark:text-blue-300">{offer.review?.adminNote}</p>
+                  )}
                 </div>
-                <p className="mt-1 text-sm text-blue-700 dark:text-blue-300">{offer.review.adminNote}</p>
-              </div>
-            )}
+              )
+            })()}
             {offer.status === 'ARCHIVED' && offer.review?.reviewNotes && (
               <div className="rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-900/50 dark:bg-red-950/30">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-red-700 dark:text-red-400">
                   <Ban className="h-3.5 w-3.5" />
-                  Revocation Reason
+                  Reason for ending early
                 </div>
                 <p className="mt-1 text-sm text-red-700 dark:text-red-300">{offer.review.reviewNotes}</p>
               </div>
@@ -420,7 +450,10 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
           </CardHeader>
           <CardContent className="space-y-3 p-4 text-sm">
             <DetailRow icon={Calendar} label="Start Date" value={formatDate(offer.startDate)} />
-            <DetailRow icon={Calendar} label="End Date" value={formatDate(offer.endDate)} />
+            <DetailRow icon={Calendar} label="End Date" value={offer.endDate ? formatDate(offer.endDate) : "No end date"} />
+            {channelLabel && <DetailRow icon={Store} label="Channel" value={channelLabel} />}
+            {branchesLabel && <DetailRow icon={Store} label="Branches" value={branchesLabel} />}
+            {frequencyLabel && <DetailRow icon={Repeat} label="Frequency" value={frequencyLabel} />}
             <div className="rounded-lg bg-muted/40 p-3">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <Repeat className="h-3.5 w-3.5" />
@@ -490,7 +523,7 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
                 <Separator />
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Terms & Conditions</p>
-                  <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{offer.content.termsAndConditions}</p>
+                  <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{offer.content.termsAndConditions.replace(/\\n/g, '\n')}</p>
                 </div>
               </>
             )}
@@ -560,13 +593,6 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
                 label="Offer Type"
                 value={typeConfig.label}
               />
-              {offer.capacity?.maxRedemptions != null && (
-                <DetailRow
-                  icon={Receipt}
-                  label="Max Redemptions"
-                  value={offer.capacity.maxRedemptions.toString()}
-                />
-              )}
             </div>
           </CardContent>
         </Card>
@@ -788,39 +814,19 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
       )}
 
       <ConfirmDialog
-        open={deleteOpen}
-        title="Delete Offer"
-        message={`Are you sure you want to delete "${offer.title}"? This will permanently remove the offer.`}
-        confirmLabel="Delete"
-        loading={deleteOffer.isPending}
-        onConfirm={async () => {
-          try {
-            await deleteOffer.mutateAsync(offer.id)
-            showToast({ type: 'success', title: 'Offer deleted' })
-            router.push('/merchant/offers')
-          } catch (err: any) {
-            showToast({ type: 'error', title: 'Failed', description: err.message })
-          } finally {
-            setDeleteOpen(false)
-          }
-        }}
-        onCancel={() => setDeleteOpen(false)}
-      />
-
-      <ConfirmDialog
         open={revokeOpen}
-        title="Revoke Offer"
-        message={`Are you sure you want to revoke "${offer.title}"? This will deactivate the offer and it will no longer be visible to employees. You can delete it afterwards.`}
-        confirmLabel="Revoke"
+        title="End this flash offer now?"
+        message="Employees can no longer use it from now. This cannot be undone."
+        confirmLabel="End offer"
         loading={revokeOffer.isPending}
         onConfirm={async () => {
           if (!revokeReason.trim()) {
-            showToast({ type: 'error', title: 'Required', description: 'Please provide a reason for revocation' })
+            showToast({ type: 'error', title: 'Required', description: 'Please add a reason' })
             return
           }
           try {
             await revokeOffer.mutateAsync({ id: offer.id, reason: revokeReason.trim() })
-            showToast({ type: 'success', title: 'Offer revoked' })
+            showToast({ type: 'success', title: 'Flash offer ended' })
             setRevokeOpen(false)
             setRevokeReason('')
           } catch (err: any) {
@@ -830,10 +836,10 @@ export default function OfferDetailPage({ params }: { params: Promise<{ id: stri
         onCancel={() => { setRevokeOpen(false); setRevokeReason('') }}
       >
         <div className="space-y-2">
-          <label className="text-sm font-medium">Reason for revocation</label>
+          <label className="text-sm font-medium">Reason</label>
           <textarea
             className="flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            placeholder="Explain why you are revoking this offer..."
+            placeholder="Why are you ending this offer early?"
             value={revokeReason}
             onChange={(e) => setRevokeReason(e.target.value)}
           />

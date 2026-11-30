@@ -1,7 +1,9 @@
+import { hasEnded } from '@/lib/offers/end-date';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getRepeatAfterHours } from "@/lib/redemption-tracking";
 import { triggerOfferExpiry } from '@/lib/offer-expiry-trigger'
+import { isForeverOffer } from "@/lib/offers/evergreen";
 
 export async function GET(
   _request: NextRequest,
@@ -45,6 +47,8 @@ export async function GET(
         offerType: true,
         startDate: true,
         endDate: true,
+        isForever: true,
+        isFlash: true,
 
         content: {
           select: {
@@ -111,6 +115,8 @@ export async function GET(
         offerType: offer.offerType,
         startDate: offer.startDate,
         endDate: offer.endDate,
+        isForever: offer.isForever,
+        isFlash: offer.isFlash,
 
         // Fields required by EditOfferModal / OfferForm
         description: offer.content?.description ?? "",
@@ -150,9 +156,15 @@ export async function GET(
       };
     });
 
+    const now = new Date();
+    const hasLiveForever = offers.some(
+      (o) => o.status === "LIVE" && !hasEnded(o.endDate, now) && isForeverOffer(o),
+    );
+
     return NextResponse.json({
       success: true,
       data,
+      hasLiveForever,
       meta: {
         total: data.length,
       },

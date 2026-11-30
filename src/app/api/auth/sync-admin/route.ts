@@ -5,12 +5,67 @@ import { checkEmailConfiguration } from '@/lib/email/email.examples'
 import { getPublicBranding } from '@/features/admin/settings/login-branding/services/login-branding.service'
 import { cookies } from "next/headers";
 import { hasVerifiedTotpFactor, requiresMfaForRole } from '@/lib/auth/mfa';
+import { isCompanyAccessPending } from '@/lib/access/company-access';
+import { createAuditLog } from '@/services/audit-log.service';
 
 const dashboardMap: Record<string, string> = {
   SUPER_ADMIN: '/admin',
   MERCHANT: '/merchant',
   COMPANY_ADMIN: '/company',
   EMPLOYEE: '/employee',
+}
+
+const EMPLOYEE_WEB_BLOCKED_RESPONSE = {
+  success: false,
+  error: {
+    code: 'EMPLOYEE_WEB_ACCESS_BLOCKED',
+    message:
+      'Employee accounts can’t sign in on the web. Please download the Perks&More mobile app and log in there with the same email and password to access your perks and offers.',
+  },
+}
+
+/**
+ * An employee account that also holds an ACTIVE Company Admin row (promoted
+ * employee) may sign in to the web panel as a Company Admin. The account's
+ * role is realigned to COMPANY_ADMIN so middleware/auth context route it to
+ * /company; the Employee row is untouched, so mobile access keeps working.
+ * Returns true when the account was promoted to admin access.
+ */
+async function allowEmployeeWithActiveAdmin(authUserId: string): Promise<boolean> {
+  const admin = await prisma.companyAdmin.findFirst({
+    where: { accountId: authUserId, isActive: true },
+    select: { id: true },
+  })
+  if (!admin) return false
+  const before = await prisma.account.findUnique({
+    where: { authUserId },
+    select: { role: true, profileType: true },
+  })
+  if (before?.role === 'COMPANY_ADMIN' && before.profileType === 'COMPANY') return true
+
+  // Role change and its evidence commit together.
+  await prisma.$transaction(async (tx) => {
+    await tx.account.update({
+      where: { authUserId },
+      data: { role: 'COMPANY_ADMIN', profileType: 'COMPANY' },
+    })
+    await createAuditLog(
+      {
+        actorType: 'company_admin',
+        companyAdminId: admin.id,
+        action: 'ACCOUNT_ROLE_CHANGED',
+        entityType: 'account',
+        entityId: authUserId,
+        changes: {
+          role: { from: before?.role ?? null, to: 'COMPANY_ADMIN' },
+          profileType: { from: before?.profileType ?? null, to: 'COMPANY' },
+        },
+        metadata: { source: 'sync-admin', reason: 'employee_with_active_company_admin' },
+      },
+      tx,
+    )
+  })
+  return true
 }
 
 async function getMfaRedirectForRole(supabase: Awaited<ReturnType<typeof createClient>>, role: string | null | undefined): Promise<string> {
@@ -23,6 +78,14 @@ async function getMfaRedirectForRole(supabase: Awaited<ReturnType<typeof createC
   if (!hasTotp) return '/mfa/setup'
   if (aal?.currentLevel !== 'aal2') return '/mfa/verify'
   return dashboardMap[role ?? 'EMPLOYEE'] ?? '/employee'
+}
+
+async function getCompanyStatus(authUserId: string): Promise<string | null> {
+  const companyAdmin = await prisma.companyAdmin.findFirst({
+    where: { accountId: authUserId },
+    select: { company: { select: { status: true } } },
+  })
+  return companyAdmin?.company.status ?? null
 }
 
 export async function POST(request: NextRequest) {
@@ -80,16 +143,27 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    let role = existingAccount.role
+    if (role === 'EMPLOYEE' || existingAccount.profileType === 'EMPLOYEE') {
+      if (!(await allowEmployeeWithActiveAdmin(existingAccount.authUserId))) {
+        return NextResponse.json(EMPLOYEE_WEB_BLOCKED_RESPONSE, { status: 403 })
+      }
+      role = 'COMPANY_ADMIN'
+    }
+
     await prisma.account.update({
       where: { authUserId: user.id },
       data: { lastLoginAt: new Date() },
     })
 
-    const redirectTo = await getMfaRedirectForRole(supabase, existingAccount.role)
+    const companyStatus = role === 'COMPANY_ADMIN' ? await getCompanyStatus(existingAccount.authUserId) : null
+    const redirectTo = isCompanyAccessPending(companyStatus)
+      ? '/company-access-pending'
+      : await getMfaRedirectForRole(supabase, role)
 
     return NextResponse.json({
       success: true,
-      role: existingAccount.role,
+      role,
       redirectTo,
     })
   }
@@ -126,9 +200,19 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  let role = accountByEmail.role
+  let profileType = accountByEmail.profileType
+  if (role === 'EMPLOYEE' || profileType === 'EMPLOYEE') {
+    if (!(await allowEmployeeWithActiveAdmin(accountByEmail.authUserId))) {
+      return NextResponse.json(EMPLOYEE_WEB_BLOCKED_RESPONSE, { status: 403 })
+    }
+    role = 'COMPANY_ADMIN'
+    profileType = 'COMPANY'
+  }
+
   // Verify the linked profile still exists
   let profile: { id: string } | null = null
-  switch (accountByEmail.profileType) {
+  switch (profileType) {
     case 'ADMIN':
       profile = await prisma.adminUser.findFirst({ where: { accountId: accountByEmail.authUserId }, select: { id: true } })
       break
@@ -138,9 +222,7 @@ export async function POST(request: NextRequest) {
     case 'COMPANY':
       profile = await prisma.companyAdmin.findFirst({ where: { accountId: accountByEmail.authUserId }, select: { id: true } })
       break
-    case 'EMPLOYEE':
-      profile = await prisma.employee.findFirst({ where: { accountId: accountByEmail.authUserId }, select: { id: true } })
-      break
+    // EMPLOYEE is rejected above — employees can't sign in to the web panel.
   }
 
   if (!profile) {
@@ -162,11 +244,14 @@ export async function POST(request: NextRequest) {
     data: { lastLoginAt: new Date() },
   })
 
-  const redirectTo = await getMfaRedirectForRole(supabase, accountByEmail.role)
+  const companyStatus = role === 'COMPANY_ADMIN' ? await getCompanyStatus(accountByEmail.authUserId) : null
+  const redirectTo = isCompanyAccessPending(companyStatus)
+    ? '/company-access-pending'
+    : await getMfaRedirectForRole(supabase, role)
 
   return NextResponse.json({
     success: true,
-    role: accountByEmail.role,
+    role,
     redirectTo,
   })
 }

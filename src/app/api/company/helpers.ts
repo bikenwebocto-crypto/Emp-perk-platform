@@ -3,11 +3,16 @@ import { getAuthContext } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { NextResponse } from 'next/server'
 import type { CompanyAdmin, Company } from '@prisma/client'
+import { COMPANY_ACCESS_PENDING_MESSAGE, isCompanyAccessPending } from '@/lib/access/company-access'
 
 export class CompanyInactiveError extends Error {
   code = 'COMPANY_INACTIVE'
   constructor(public companyStatus: string) {
-    super(`Your company's access is currently inactive.`)
+    super(
+      isCompanyAccessPending(companyStatus)
+        ? COMPANY_ACCESS_PENDING_MESSAGE
+        : `Your company's access is currently inactive.`,
+    )
     this.name = 'CompanyInactiveError'
   }
 }
@@ -54,9 +59,7 @@ export async function getCompanyAdmin(options: GetCompanyAdminOptions = {}): Pro
   }
   if (
     !allowInactive &&
-    (company.status === 'CANCELLED' ||
-      company.status === 'PAUSED' ||
-      company.status === 'SUSPENDED')
+    company.status !== 'ACTIVE'
   ) {
     throw new CompanyInactiveError(company.status)
   }
@@ -97,7 +100,7 @@ export function handleApiError(error: unknown) {
         success: false,
         error: {
           code: 'COMPANY_INACTIVE',
-          message: `Your company's access is currently inactive.`,
+          message: error.message,
           companyStatus: error.companyStatus,
         },
       },

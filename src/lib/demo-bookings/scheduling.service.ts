@@ -70,7 +70,9 @@ export type ScheduleResult =
       /** Other open bookings this request overlaps; the admin resolves them. */
       overlapCount: number;
     }
-  | { ok: false; kind: 'POLICY'; violation: PolicyViolation };
+  | { ok: false; kind: 'POLICY'; violation: PolicyViolation }
+  /** This email already has an upcoming PENDING/CONFIRMED demo; nothing was written. */
+  | { ok: false; kind: 'DUPLICATE'; existing: { reference: string; startsAt: Date; timezone: string; status: string } };
 
 export async function scheduleDemoBooking(
   input: ScheduleDemoBookingInput,
@@ -93,6 +95,18 @@ export async function scheduleDemoBooking(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`demo_booking_slot:${dayKey}`}))`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`demo_booking_lead:${input.email}:${input.type}`}))`;
 
+    // One open demo per email + type: an upcoming PENDING/CONFIRMED booking blocks a new one.
+    const existingBooking = await tx.demoBooking.findFirst({
+      where: {
+        status: { in: ['PENDING', 'CONFIRMED'] },
+        startsAt: { gte: now },
+        lead: { email: input.email, type: input.type },
+      },
+      orderBy: { startsAt: 'asc' },
+      select: { reference: true, startsAt: true, timezone: true, status: true },
+    });
+    if (existingBooking) return { kind: 'duplicate' as const, existing: existingBooking };
+
     const nearby = await tx.demoBooking.findMany({
       where: candidateOverlapWhere(candidate),
       select: { id: true, startsAt: true, durationMinutes: true, status: true },
@@ -105,8 +119,14 @@ export async function scheduleDemoBooking(
       select: { id: true },
     });
 
+    // Only overwrite fields the visitor actually filled in, so a demo request
+    // never blanks out details saved by an earlier form.
+    const leadUpdate = Object.fromEntries(
+      Object.entries(input.lead).filter(([, v]) => v !== null && v !== undefined && v !== ''),
+    ) as Partial<DemoLeadContact>;
+
     const leadId = existing
-      ? (await tx.lead.update({ where: { id: existing.id }, data: input.lead, select: { id: true } })).id
+      ? (await tx.lead.update({ where: { id: existing.id }, data: leadUpdate, select: { id: true } })).id
       : (
           await tx.lead.create({
             data: {
@@ -141,8 +161,10 @@ export async function scheduleDemoBooking(
       },
     });
 
-    return { leadId, booking, overlapCount };
+    return { kind: 'created' as const, leadId, booking, overlapCount };
   });
+
+  if (outcome.kind === 'duplicate') return { ok: false, kind: 'DUPLICATE', existing: outcome.existing };
 
   return {
     ok: true,
@@ -157,6 +179,7 @@ export interface RescheduleDemoBookingInput {
   bookingId: string;
   /** New UTC instant. */
   startsAt: Date;
+  meetingLink: string;
   /** null/undefined keeps the booking's current display zone. */
   timezone?: string | null;
   /** null/undefined keeps the booking's current duration. */
@@ -171,6 +194,7 @@ export interface RescheduledBooking {
   startsAt: Date;
   durationMinutes: number;
   timezone: string;
+  meetingLink: string;
 }
 
 export interface RescheduleRequester {
@@ -191,25 +215,32 @@ export type RescheduleResult =
   | { ok: false; kind: 'POLICY'; violation: PolicyViolation }
   | { ok: false; kind: 'CONFLICT'; message: string; availableSlots: Date[] };
 
-/** A cancelled or already-completed meeting cannot be moved. */
-const RESCHEDULE_BLOCKED_STATUSES: readonly string[] = ['CANCELLED', 'COMPLETED'];
-
 /**
  * Move an existing booking to a new time, using exactly the same policy checks
  * and locking as a create. The booking being moved is excluded from its own
  * collision check, and the whole read-check-write runs under the same
  * per-day advisory lock so a simultaneous request cannot take the slot.
  */
+/**
+ * Runs inside the write transaction after a successful update, so audit
+ * evidence commits (or rolls back) together with the change.
+ */
+export type InTransactionHook<T> = (tx: Prisma.TransactionClient, result: T) => Promise<void>;
+
 export async function rescheduleDemoBooking(
   input: RescheduleDemoBookingInput,
   now: Date = new Date(),
+  onCommit?: InTransactionHook<{
+    previous: { startsAt: Date; durationMinutes: number; timezone: string };
+    booking: RescheduledBooking;
+  }>,
 ): Promise<RescheduleResult> {
   const booking = await prisma.demoBooking.findUnique({
     where: { id: input.bookingId },
     include: { lead: { select: { email: true, firstName: true, companyName: true } } },
   });
   if (!booking) return { ok: false, kind: 'NOT_FOUND' };
-  if (RESCHEDULE_BLOCKED_STATUSES.includes(booking.status)) {
+  if (booking.status !== 'PENDING') {
     return { ok: false, kind: 'INVALID_STATE', status: booking.status };
   }
 
@@ -235,22 +266,38 @@ export async function rescheduleDemoBooking(
       return { kind: 'conflict' as const };
     }
 
-    const updated = await tx.demoBooking.update({
-      where: { id: input.bookingId },
-      data: { startsAt: input.startsAt, durationMinutes, timezone },
-      select: {
-        id: true,
-        reference: true,
-        status: true,
-        leadId: true,
-        startsAt: true,
-        durationMinutes: true,
-        timezone: true,
-      },
+    const updatedCount = await tx.demoBooking.updateMany({
+      where: { id: input.bookingId, status: 'PENDING' },
+      data: { startsAt: input.startsAt, durationMinutes, timezone, meetingLink: input.meetingLink },
     });
+    if (updatedCount.count === 0) {
+      const current = await tx.demoBooking.findUnique({
+        where: { id: input.bookingId },
+        select: { status: true },
+      });
+      return { kind: 'state_changed' as const, status: current?.status ?? 'UNKNOWN' };
+    }
 
+    const updated: RescheduledBooking = {
+      id: booking.id,
+      reference: booking.reference,
+      status: booking.status,
+      leadId: booking.leadId,
+      startsAt: input.startsAt,
+      durationMinutes,
+      timezone,
+      meetingLink: input.meetingLink,
+    };
+    await onCommit?.(tx, {
+      previous: { startsAt: booking.startsAt, durationMinutes: booking.durationMinutes, timezone: booking.timezone },
+      booking: updated,
+    });
     return { kind: 'updated' as const, updated };
   });
+
+  if (outcome.kind === 'state_changed') {
+    return { ok: false, kind: 'INVALID_STATE', status: outcome.status };
+  }
 
   if (outcome.kind === 'conflict') {
     const slots = await getAvailableSlots(targetDay, durationMinutes, now, input.bookingId);
@@ -315,6 +362,7 @@ export type ChangeStatusResult =
  */
 export async function changeDemoBookingStatus(
   input: ChangeDemoBookingStatusInput,
+  onCommit?: InTransactionHook<{ previous: DemoBookingStatus; booking: StatusChangedBooking }>,
 ): Promise<ChangeStatusResult> {
   const booking = await prisma.demoBooking.findUnique({
     where: { id: input.bookingId },
@@ -329,6 +377,16 @@ export async function changeDemoBookingStatus(
       allowed: getAllowedNextStatuses(booking.status),
     };
   }
+
+  const changed: StatusChangedBooking = {
+    id: booking.id,
+    reference: booking.reference,
+    status: input.status,
+    leadId: booking.leadId,
+    startsAt: booking.startsAt,
+    durationMinutes: booking.durationMinutes,
+    timezone: booking.timezone,
+  };
 
   const dayKey = toBusinessWallClock(booking.startsAt).dateKey;
   const outcome = await prisma.$transaction(async (tx) => {
@@ -350,23 +408,17 @@ export async function changeDemoBookingStatus(
       where: { id: input.bookingId, status: booking.status },
       data: { status: input.status },
     });
-    return count === 0 ? { kind: 'conflict' as const } : { kind: 'updated' as const };
+    if (count === 0) return { kind: 'conflict' as const };
+    await onCommit?.(tx, { previous: booking.status, booking: changed });
+    return { kind: 'updated' as const };
   });
   if (outcome.kind === 'slot_taken') return { ok: false, kind: 'SLOT_TAKEN', clashesWith: outcome.clashesWith };
   if (outcome.kind === 'conflict') return { ok: false, kind: 'CONFLICT' };
- 
+
   return {
     ok: true,
     previous: booking.status,
-    booking: {
-      id: booking.id,
-      reference: booking.reference,
-      status: input.status,
-      leadId: booking.leadId,
-      startsAt: booking.startsAt,
-      durationMinutes: booking.durationMinutes,
-      timezone: booking.timezone,
-    },
+    booking: changed,
     requester: {
       email: booking.lead.email,
       firstName: booking.lead.firstName,

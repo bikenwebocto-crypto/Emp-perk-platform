@@ -2,8 +2,6 @@
 import { useMemo } from 'react'
 import Link from 'next/link'
 import {
-  Star,
-  Home,
   Package,
   Eye,
   Bookmark,
@@ -41,7 +39,7 @@ interface MerchantOperationsTableProps {
   onApprove?: (id: string) => void
   onReject?: (id: string) => void
   onDelete?: (id: string) => void
-  onSuspend?: (id: string, reason: string) => void
+  onSuspend?: (id: string) => void
   onActivate?: (id: string) => void
   onPause?: (id: string) => void
   onResume?: (id: string) => void  
@@ -268,15 +266,10 @@ export function MerchantOperationsTable({
               <th className="w-12 px-2"></th>
               <SortHeader label="Merchant" sortKey="businessName" currentSort={sortConfig} onSort={onSortChange} />
               <SortHeader label="Status" sortKey="status" currentSort={sortConfig} onSort={onSortChange} align="center" />
-              <SortHeader label="Priority" sortKey="priority" currentSort={sortConfig} onSort={onSortChange} align="center" />
-              <th className="px-2 pb-3 text-center text-xs font-medium uppercase tracking-wide text-muted-foreground">Flags</th>
-              <SortHeader label="City" sortKey="city" currentSort={sortConfig} onSort={onSortChange} />
-              <th className="px-2 pb-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">Phone</th>
               <th className="px-2 pb-3 text-center text-xs font-medium uppercase tracking-wide text-muted-foreground">Offers</th>
               <SortHeader label="Engagement" sortKey="views" currentSort={sortConfig} onSort={onSortChange} align="center" />
               <SortHeader label="Redeemed" sortKey="redemptions" currentSort={sortConfig} onSort={onSortChange} align="center" />
               {/* <SortHeader label="Conversion" sortKey="redemptions" currentSort={sortConfig} onSort={onSortChange} align="center" /> */}
-              <th className="px-2 pb-3 text-center text-xs font-medium uppercase tracking-wide text-muted-foreground">Network</th>
               <th className="px-2 pb-3 text-center text-xs font-medium uppercase tracking-wide text-muted-foreground">Health</th>
               <SortHeader label="Last activity" sortKey="lastActivity" currentSort={sortConfig} onSort={onSortChange} align="center" />
               <SortHeader label="Created" sortKey="createdAt" currentSort={sortConfig} onSort={onSortChange} align="center" />
@@ -319,36 +312,6 @@ export function MerchantOperationsTable({
                 {/* Status */}
                 <td className="py-3 text-center">
                   <StatusBadge status={row.status} />
-                </td>
-
-                {/* Priority */}
-                <td className="py-3 text-center">
-                  <PriorityCell value={row.displayPriority} />
-                </td>
-
-                {/* Flags: Featured / Homepage */}
-                <td className="py-3">
-                  <div className="flex flex-wrap items-center justify-center gap-1">
-                    {row.isFeatured && (
-                      <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-500" />
-                    )}
-                    {row.isHomepageMerchant && (
-                      <Home className="h-3.5 w-3.5 fill-pink-400 text-pink-500" />
-                    )}
-                    {!row.isFeatured && !row.isHomepageMerchant && (
-                      <span className="text-xs text-muted-foreground/40">—</span>
-                    )}
-                  </div>
-                </td>
-
-                {/* City */}
-                <td className="py-3 text-xs text-muted-foreground">
-                  {row.city ?? <span className="text-muted-foreground/40">—</span>}
-                </td>
-
-                {/* Phone */}
-                <td className="py-3 text-xs text-muted-foreground">
-                  <PhoneCell value={row.contactPhone} />
                 </td>
 
                 {/* Offers (Live / Pending / Archived / Rejected) */}
@@ -409,30 +372,6 @@ export function MerchantOperationsTable({
                   )}
                 </td> */}
 
-                {/* Network: companies, employees, branches */}
-                <td className="py-3">
-                  <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                    <span className="flex items-center gap-0.5" title="Companies">
-                      <Building2 className="h-3 w-3" />
-                      <span className="font-medium tabular-nums">{row.relations.companies}</span>
-                    </span>
-                    <span className="flex items-center gap-0.5" title="Employees">
-                      <Users className="h-3 w-3" />
-                      <span className="font-medium tabular-nums">{row.relations.employees}</span>
-                    </span>
-                    <span className="flex items-center gap-0.5" title="Branches">
-                      <GitBranch className="h-3 w-3" />
-                      <span className="font-medium tabular-nums">{row.relations.branches}</span>
-                    </span>
-                    {row.relations.openIssues > 0 && (
-                      <span className="flex items-center gap-0.5 text-rose-600" title="Open issues">
-                        <AlertCircle className="h-3 w-3" />
-                        <span className="font-bold tabular-nums">{row.relations.openIssues}</span>
-                      </span>
-                    )}
-                  </div>
-                </td>
-
                 {/* Health */}
                 <td className="py-3 text-center">
                   <HealthBadge health={row.health} />
@@ -481,7 +420,6 @@ export function MerchantOperationsTable({
               <th className="w-10 px-2"></th>
               <SortHeader label="Merchant" sortKey="businessName" currentSort={sortConfig} onSort={onSortChange} />
               <SortHeader label="Status" sortKey="status" currentSort={sortConfig} onSort={onSortChange} align="center" />
-              <SortHeader label="Priority" sortKey="priority" currentSort={sortConfig} onSort={onSortChange} align="center" />
               <th className="px-2 pb-3 text-center text-xs font-medium uppercase tracking-wide text-muted-foreground">Offers</th>
               <SortHeader label="Engagement" sortKey="redemptions" currentSort={sortConfig} onSort={onSortChange} align="center" />
               <SortHeader label="Last activity" sortKey="lastActivity" currentSort={sortConfig} onSort={onSortChange} align="center" />
@@ -510,8 +448,6 @@ export function MerchantOperationsTable({
                   >
                     <div className="flex items-center gap-1">
                       <p className="truncate font-semibold hover:text-primary hover:underline">{row.businessName}</p>
-                      {row.isFeatured && <Star className="h-3 w-3 fill-yellow-400 text-yellow-500" />}
-                      {row.isHomepageMerchant && <Home className="h-3 w-3 fill-pink-400 text-pink-500" />}
                     </div>
                     <p className="truncate text-xs text-muted-foreground">{row.city ?? row.contactName}</p>
                   </button>
@@ -521,9 +457,6 @@ export function MerchantOperationsTable({
                     <StatusBadge status={row.status} />
                     <HealthBadge health={row.health} />
                   </div>
-                </td>
-                <td className="py-3 text-center">
-                  <PriorityCell value={row.displayPriority} />
                 </td>
                 <td className="py-3">
                   <div className="flex items-center justify-center gap-1">
@@ -609,7 +542,7 @@ interface MerchantMobileCardProps {
   onApprove?: (id: string) => void
   onReject?: (id: string) => void
   onDelete?: (id: string) => void
-  onSuspend?: (id: string, reason: string) => void
+  onSuspend?: (id: string) => void
   onActivate?: (id: string) => void
   onPause?: (id: string) => void
   onResume?: (id: string) => void
@@ -641,8 +574,6 @@ function MerchantMobileCard({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <p className="truncate font-semibold">{row.businessName}</p>
-                {row.isFeatured && <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-500" />}
-                {row.isHomepageMerchant && <Home className="h-3.5 w-3.5 fill-pink-400 text-pink-500" />}
               </div>
               {row.city && (
                 <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">

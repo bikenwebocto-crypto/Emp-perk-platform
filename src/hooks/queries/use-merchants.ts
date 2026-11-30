@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { showEmailWarnings } from '@/lib/email-warnings.client';
 import type {
   MerchantDashboardFilters,
   MerchantDashboardResponse,
@@ -145,7 +146,6 @@ export function useApproveMerchant() {
         status: data.status,
         rejectionReason: data.rejectionReason,
       });
-      console.log('[useApproveMerchant] POST /api/admin/merchants:', body);
 
       const res = await fetch('/api/admin/merchants', {
         method: 'POST',
@@ -220,8 +220,12 @@ export function useDeleteMerchant() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      const res = await fetch(`/api/admin/merchants/${id}`, { method: 'DELETE' });
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const res = await fetch(`/api/admin/merchants/${id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed to delete merchant');
       return json;
@@ -238,7 +242,6 @@ export function useCreateMerchant() {
 
   return useMutation({
     mutationFn: async (data: Record<string, unknown>) => {
-      console.log('[useCreateMerchant] POST /api/admin/merchants/create:', data);
       const res = await fetch('/api/admin/merchants/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -362,7 +365,7 @@ export function useToggleMerchantHomepage() {
 export function useSuspendMerchant() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (vars: { id: string; reason?: string }) => {
+    mutationFn: async (vars: { id: string; reason: string }) => {
       const res = await fetch(`/api/admin/merchants/${vars.id}/manage`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -372,7 +375,8 @@ export function useSuspendMerchant() {
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed to suspend merchant')
       return json
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
+      showEmailWarnings(json)
       queryClient.invalidateQueries({ queryKey: merchantDashboardKeys.all })
       queryClient.invalidateQueries({ queryKey: merchantKeys.lists() })
     },
@@ -392,7 +396,8 @@ export function useActivateMerchant() {
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed to activate merchant')
       return json
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
+      showEmailWarnings(json)
       queryClient.invalidateQueries({ queryKey: merchantDashboardKeys.all })
       queryClient.invalidateQueries({ queryKey: merchantKeys.lists() })
     },
@@ -402,17 +407,18 @@ export function useActivateMerchant() {
 export function usePauseMerchant() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
       const res = await fetch(`/api/admin/merchants/${id}/manage`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'pause' }),
+        body: JSON.stringify({ action: 'pause', reason }),
       })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed to pause merchant')
       return json
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
+      showEmailWarnings(json)
       queryClient.invalidateQueries({ queryKey: merchantDashboardKeys.all })
       queryClient.invalidateQueries({ queryKey: merchantKeys.lists() })
     },

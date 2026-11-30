@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/supabase/server';
 import { createAuditLog, fromCurrentUser } from '@/services/audit-log.service';
+import { emailService } from '@/lib/email/email';
+import { c02EnquiryNotTakenForward } from '@/emails/templates';
 
 // CONVERTED is set only by the merchant/company create routes.
 const patchLeadSchema = z.object({
@@ -85,9 +87,20 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const { status, note } = parsed.data;
 
     // Conditional update so a concurrent conversion or status change is not overwritten.
-    const result = await prisma.lead.updateMany({
-      where: { id, status: 'NEW' },
-      data: { status },
+    // The leads table has no note column; the note lives in the audit trail,
+    // so the status change and its audit row must commit together.
+    const result = await prisma.$transaction(async (tx) => {
+      const r = await tx.lead.updateMany({
+        where: { id, status: 'NEW' },
+        data: { status },
+      });
+      if (r.count > 0) {
+        await createAuditLog(fromCurrentUser(user, `LEAD_${status}`, 'lead', id, {
+          changes: { from: 'NEW', to: status },
+          metadata: note ? { note } : undefined,
+        }), tx);
+      }
+      return r;
     });
     if (result.count === 0) {
       const existing = await prisma.lead.findUnique({ where: { id }, select: { status: true } });
@@ -98,13 +111,19 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       );
     }
 
-    // The leads table has no note column; the note lives in the audit trail.
-    await createAuditLog(fromCurrentUser(user, `LEAD_${status}`, 'lead', id, {
-      changes: { from: 'NEW', to: status },
-      metadata: note ? { note } : undefined,
-    }));
-
     const lead = await prisma.lead.findUnique({ where: { id } });
+    if (status === 'REJECTED' && lead?.type === 'EMPLOYER') {
+      try {
+        const email = c02EnquiryNotTakenForward({
+          firstName: lead.firstName,
+          companyName: lead.companyName ?? 'your company',
+          reason: note || 'We are unable to take this enquiry forward at this time.',
+        })
+        await emailService.sendEmail({ to: lead.email, subject: email.subject, html: email.html })
+      } catch (error) {
+        console.error('Employer enquiry rejection email failed:', error)
+      }
+    }
     return NextResponse.json({ success: true, data: lead, message: `Lead marked ${status.toLowerCase()}` });
   } catch (error) {
     return internalError(error);

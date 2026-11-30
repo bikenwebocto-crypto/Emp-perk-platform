@@ -1,10 +1,52 @@
+import { notEndedBy } from '@/lib/offers/end-date';
+import { isOtherCategoryName, selectableCategoryWhere } from '@/lib/categories';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { createAuditLog } from "@/services/audit-log.service";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { getEntityKindFromReferenceType } from "@/lib/action-queue-types";
 import { ensureOfferQRCode } from "@/lib/offer-qr";
-import { BUSINESS_NOTIFICATION_TEMPLATES, channels, publishBusinessNotification, publishBusinessToAdmins, publishBusinessToCompanyAdmins, publishBusinessToAllEmployees } from '@/services/business-notification.service';
+import { replaceOverlappingEvergreenBranches, resolveOfferBranches } from "@/lib/offers/channel.server";
+import { branchSelectionFromConfig, channelUsesBranches } from "@/lib/offers/channel";
+import { isEvergreenOffer, isEvergreenRange } from "@/lib/offers/evergreen";
+import * as mail from '@/emails/templates/merchant';
+import { merchantEmailBase } from '@/lib/merchant-emails';
+import { BUSINESS_NOTIFICATION_TEMPLATES, channels, publishBusinessNotification, publishBusinessToAdmins, publishBusinessToCompanyAdmins, publishBusinessToAllEmployees, collectEmailWarnings } from '@/services/business-notification.service';
+
+/**
+ * Attach the in-store branches an offer's card can be used at, so the review
+ * screen can list them. allBranches → every active In-store branch of the merchant.
+ */
+async function withRedemptionBranches<
+  T extends { merchantId: string; redemption: { redemptionType: string | null; configuration: unknown } | null } | null,
+>(offer: T) {
+  if (!offer) return offer;
+  const selection = branchSelectionFromConfig(
+    offer.redemption?.redemptionType,
+    offer.redemption?.configuration,
+  );
+  if (!channelUsesBranches(selection.channel)) {
+    return { ...offer, redemptionChannel: selection.channel, redemptionBranches: [] };
+  }
+  const redemptionBranches = await resolveOfferBranches(offer.merchantId, selection, {
+    id: true,
+    name: true,
+    addressLine1: true,
+    addressLine2: true,
+    city: true,
+    state: true,
+    postalCode: true,
+    country: true,
+    phone: true,
+    isActive: true,
+  });
+  return {
+    ...offer,
+    redemptionChannel: selection.channel,
+    redemptionAllBranches: selection.allBranches,
+    redemptionBranches,
+  };
+}
 
 function unauthorized() {
   return NextResponse.json(
@@ -39,6 +81,20 @@ function internalError(error: unknown) {
     },
     { status: 500 },
   );
+}
+
+class OfferApprovalValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OfferApprovalValidationError";
+  }
+}
+
+class CompanyActivationValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CompanyActivationValidationError";
+  }
 }
 
 type EntityKind =
@@ -94,6 +150,7 @@ async function loadEntity(queueItem: {
                 city: true,
                 state: true,
                 categoryId: true,
+                category: { select: { id: true, name: true } },
                 contactName: true,
                 contactPhone: true,
                 description: true,
@@ -132,6 +189,7 @@ async function loadEntity(queueItem: {
                   logoUrl: true,
                   city: true,
                   state: true,
+                  category: { select: { id: true, name: true } },
                 },
               },
               content: { select: { shortDescription: true, description: true, imageUrls: true } },
@@ -142,12 +200,12 @@ async function loadEntity(queueItem: {
           });
 
           return {
-            ...offer,
-            currentOffer,
+            ...(await withRedemptionBranches(offer)),
+            currentOffer: await withRedemptionBranches(currentOffer),
           };
         }
 
-        return offer;
+        return withRedemptionBranches(offer);
       }
 
     if (kind === "MERCHANT_OFFER") {
@@ -204,9 +262,12 @@ async function loadEntity(queueItem: {
           redemption: { select: { redemptionType: true, configuration: true } },
         },
       });
-      return { ...offer, currentOffer };
+      return {
+        ...(await withRedemptionBranches(offer)),
+        currentOffer: await withRedemptionBranches(currentOffer),
+      };
     }
-    return offer;
+    return withRedemptionBranches(offer);
   }
 
   if (kind === "MERCHANT") {
@@ -282,9 +343,30 @@ export async function GET(
       },
     });
 
+    // Branch-scoped approvals do not deactivate a merchant-wide Evergreen.
+    const liveEvergreen: { id: string; title: string } | null = null;
+    const offerEntity = entity as any;
+
+    // For the approve popup: where this Evergreen will be valid. Other
+    // Evergreens may cover the remaining branches.
+    let evergreenScope: {
+      channel: string | null;
+      allBranches: boolean;
+      branches: string[];
+      uncovered: string[];
+    } | null = null;
+    if (isOfferQueue(queueItem.type) && offerEntity?.id && offerEntity?.merchantId && isEvergreenOffer(offerEntity)) {
+      evergreenScope = {
+        channel: offerEntity.redemptionChannel ?? null,
+        allBranches: !!offerEntity.redemptionAllBranches,
+        branches: (offerEntity.redemptionBranches ?? []).map((b: { name: string }) => b.name),
+        uncovered: [],
+      };
+    }
+
     return NextResponse.json({
       success: true,
-      data: { queueItem, entity, auditLogs },
+      data: { queueItem, entity, auditLogs, liveEvergreen, evergreenScope },
     });
   } catch (error) {
     return internalError(error);
@@ -347,21 +429,32 @@ export async function POST(
     if (!user.profileId) return badRequest("Admin profile not found");
     const adminId = user.profileId;
     const now = new Date();
+    const emailWarnings: string[] = [];
 
     if (action === "APPROVE") {
       console.log("[ACTION-QUEUE POST] Action: APPROVE");
-      await performApprove(queueItem, adminId, now);
-      return NextResponse.json({ success: true, message: "Item approved" });
+      try {
+        await performApprove(queueItem, adminId, now, emailWarnings);
+      } catch (error) {
+        if (error instanceof OfferApprovalValidationError || error instanceof CompanyActivationValidationError) {
+          return badRequest(error.message);
+        }
+        throw error;
+      }
+      return NextResponse.json({ success: true, message: "Item approved", emailWarnings });
     }
 
     if (action === "REJECT") {
       if (!rejectionReason?.trim())
         return badRequest("Rejection reason is required");
-      await performReject(queueItem, adminId, rejectionReason.trim(), now);
-      return NextResponse.json({ success: true, message: "Item rejected" });
+      await performReject(queueItem, adminId, rejectionReason.trim(), now, emailWarnings);
+      return NextResponse.json({ success: true, message: "Item rejected", emailWarnings });
     }
 
     if (action === "REMARK") {
+      if (queueItem.type === "PROFILE_EDIT_REQUEST") {
+        return badRequest("Remarks are not supported for profile edit requests");
+      }
       if (!remark?.trim()) return badRequest("Remark is required");
       await performRemark(queueItem, adminId, remark.trim());
       return NextResponse.json({ success: true, message: "Remark added" });
@@ -370,10 +463,18 @@ export async function POST(
     if (action === "EDIT_AND_APPROVE") {
       if (!edits || typeof edits !== "object")
         return badRequest("Edits object is required");
-      await performEditAndApprove(queueItem, adminId, edits, now);
+      try {
+        await performEditAndApprove(queueItem, adminId, edits, now, emailWarnings);
+      } catch (error) {
+        if (error instanceof OfferApprovalValidationError || error instanceof CompanyActivationValidationError) {
+          return badRequest(error.message);
+        }
+        throw error;
+      }
       return NextResponse.json({
         success: true,
         message: "Item edited and approved",
+        emailWarnings,
       });
     }
 
@@ -383,7 +484,113 @@ export async function POST(
   }
 }
 
-async function performApprove(queueItem: any, adminId: string, now: Date) {
+function isForeverOffer(offer: {
+  isForever?: boolean | null;
+  startDate: Date | string;
+  endDate: Date | string | null;
+}): boolean {
+  return !!offer.isForever || offer.endDate === null || isEvergreenRange(offer.startDate, offer.endDate);
+}
+
+async function validateMerchantOfferApproval(
+  tx: any,
+  merchantId: string,
+  upcomingOffer: {
+    id: string;
+    isForever?: boolean | null;
+    startDate: Date | string;
+    endDate: Date | string | null;
+  },
+  options: {
+    isReplacement?: boolean;
+    replacementTargetId?: string | null;
+  } = {},
+) {
+  await tx.$queryRaw`SELECT id FROM "merchants" WHERE id = ${merchantId} FOR UPDATE`;
+
+  const now = new Date();
+  if (upcomingOffer.endDate != null && new Date(upcomingOffer.endDate) <= now) {
+    throw new OfferApprovalValidationError(
+      "This offer's end date has already passed. Update the end date before approving.",
+    );
+  }
+
+  // Expiry runs lazily, so an offer can still be LIVE after its endDate.
+  // Treat those as expired here so they never block or satisfy the policy.
+  const liveOffers = await tx.merchantOffer.findMany({
+    where: {
+      merchantId,
+      deletedAt: null,
+      status: "LIVE",
+      AND: [notEndedBy(now)],
+    },
+    select: {
+      id: true,
+      startDate: true,
+      endDate: true,
+      isForever: true,
+      isFlash: true,
+      replacesOfferId: true,
+    },
+  });
+
+  type LiveOffer = {
+    id: string;
+    isForever?: boolean | null;
+    startDate: Date | string;
+    endDate: Date | string | null;
+  };
+  // Ignore the offer being approved in case it is already LIVE.
+  const otherLiveOffers: LiveOffer[] = liveOffers.filter(
+    (liveOffer: LiveOffer) => liveOffer.id !== upcomingOffer.id,
+  );
+  const isUpcomingForeverOffer = isForeverOffer(upcomingOffer);
+
+  let replacementTarget: LiveOffer | null = null;
+  if (options.isReplacement && options.replacementTargetId) {
+    // otherLiveOffers is already scoped to this merchant and LIVE status.
+    replacementTarget =
+      otherLiveOffers.find(
+        (liveOffer) => liveOffer.id === options.replacementTargetId,
+      ) ?? null;
+    if (!replacementTarget) {
+      throw new OfferApprovalValidationError(
+        "The offer being replaced must be a live offer belonging to this merchant.",
+      );
+    }
+  }
+
+  // Live offers that remain after the replacement target is retired.
+  const remainingLiveOffers = otherLiveOffers.filter(
+    (liveOffer) => liveOffer.id !== replacementTarget?.id,
+  );
+  const hasLiveForeverOffer = otherLiveOffers.some(isForeverOffer);
+  const remainingHasForever = remainingLiveOffers.some(isForeverOffer);
+
+  if (isUpcomingForeverOffer) {
+    if (remainingHasForever) {
+      throw new OfferApprovalValidationError(
+        "A live Forever offer already exists for this merchant. Only the current live Forever offer can be replaced.",
+      );
+    }
+  } else if (!remainingHasForever) {
+    throw new OfferApprovalValidationError(
+      hasLiveForeverOffer
+        ? "A live Forever offer can only be replaced by another Forever offer."
+        : "This merchant must have a live Forever offer before approving a regular or Flash offer.",
+    );
+  }
+
+  if (remainingLiveOffers.length >= 5) {
+    throw new OfferApprovalValidationError(
+      isUpcomingForeverOffer
+        ? "This merchant already has 5 live offers. The first Forever offer cannot be approved until a live offer is replaced or removed."
+        : "This merchant already has 5 live offers. Approval is blocked because the total live count would exceed 5.",
+    );
+  }
+}
+
+async function performApprove(queueItem: any, adminId: string, now: Date, emailWarnings: string[] = []) {
   console.log("========================================");
   console.log("🔍 APPROVE ACTION QUEUE - START");
   console.log("========================================");
@@ -461,19 +668,29 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
        * First offer approval
        */
       case "FIRST_OFFER_APPROVAL": {
-        const offerId = meta.offerId ?? queueItem.referenceId;
+        // Replacement submissions store the offer as `newOfferId`; referenceId
+        // is the merchant id for these items, so it is only a last resort.
+        const offerId = meta.offerId ?? meta.newOfferId ?? queueItem.referenceId;
 
         console.log(`[FIRST_OFFER_APPROVAL] Starting offer approval...`);
         console.log(`[FIRST_OFFER_APPROVAL] Offer ID: ${offerId}`);
 
         const offer = await prisma.merchantOffer.findFirst({
           where: { id: offerId, deletedAt: null },
-          include: { redemption: { select: { redemptionType: true } } },
+          include: {
+            redemption: { select: { redemptionType: true, configuration: true } },
+            merchant: { select: { category: { select: { name: true, isActive: true } } } },
+          },
         });
 
         if (!offer) {
           console.error(`[FIRST_OFFER_APPROVAL] ❌ Offer not found or was deleted: ${offerId}`);
           throw new Error(`Offer not found or was deleted: ${offerId}`);
+        }
+        if (!offer.merchant.category?.isActive || isOtherCategoryName(offer.merchant.category.name)) {
+          throw new OfferApprovalValidationError(
+            'Assign an active platform category to the merchant before approving this offer.',
+          );
         }
 
         console.log(`[FIRST_OFFER_APPROVAL] ✅ Offer found:`, {
@@ -483,7 +700,36 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
           merchantId: offer.merchantId,
         });
 
+        const replacedEvergreen: { id: string; title: string } | null = null;
         await prisma.$transaction(async (tx) => {
+          if (isEvergreenOffer(offer)) {
+            await tx.$queryRaw`SELECT id FROM "merchants" WHERE id = ${offer.merchantId} FOR UPDATE`;
+          }
+
+          await validateMerchantOfferApproval(
+            tx,
+            offer.merchantId,
+            {
+              id: offer.id,
+              isForever: offer.isForever,
+              startDate: offer.startDate,
+              endDate: offer.endDate,
+            },
+            {
+              isReplacement: false,
+              replacementTargetId: null,
+            },
+          );
+
+          if (isEvergreenOffer(offer)) {
+            await replaceOverlappingEvergreenBranches(tx, offer.merchantId, offer);
+            // Do not report an offer-wide replacement: an older Evergreen may
+            // still be live for its remaining branches.
+            await tx.offerReplacementRequest.updateMany({
+              where: { newOfferId: offer.id, status: { in: ["PENDING", "AWAITING_APPROVAL"] } },
+              data: { status: "APPROVED", adminId, reviewedAt: now },
+            });
+          }
           await tx.merchantOffer.update({
             where: { id: offer.id },
             data: {
@@ -529,14 +775,43 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
         });
         console.log(`[FIRST_OFFER_APPROVAL] ✅ Merchant updated to ACTIVE`);
 
-        await publishBusinessNotification({
+        const replaced = replacedEvergreen as { id: string; title: string } | null;
+
+        // Spec email: M-09 flash approved, M-11 evergreen replaced, M-07 first evergreen live.
+        const base = await merchantEmailBase(offer.merchantId);
+        const approvalEmail = offer.isFlash && offer.startDate && offer.endDate
+          ? mail.m09FlashApproved({ ...base, offerId: offer.id, offerTitle: offer.title, start: offer.startDate, end: offer.endDate })
+          : replaced
+            ? mail.m11ReplacementLive({ ...base, newOfferId: offer.id, newOfferTitle: offer.title, oldOfferTitle: replaced.title })
+            : isEvergreenOffer(offer)
+              ? mail.m07YouAreLive({ ...base, offerId: offer.id, offerTitle: offer.title, liveDate: now })
+              : null;
+
+        emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
           ...BUSINESS_NOTIFICATION_TEMPLATES.offerApproved(offer.title),
           recipients: [{ role: 'merchant', id: offer.merchantId }],
           channels: channels('IN_APP', 'PUSH', 'EMAIL'),
           referenceType: 'merchant_offer',
           referenceId: offer.id,
           metadata: { approvedBy: adminId },
-        });
+          actionUrl: `/merchant/offers/${offer.id}`,
+          actionLabel: 'View offer',
+          email: approvalEmail,
+        })));
+
+        if (replaced) {
+          await publishBusinessNotification({
+            type: 'OFFER_REPLACED',
+            title: `Evergreen offer replaced: ${replaced.title}`,
+            message: `Your Evergreen offer "${offer.title}" is now live. Your previous Evergreen offer "${replaced.title}" is now inactive.`,
+            priority: 'HIGH',
+            recipients: [{ role: 'merchant', id: offer.merchantId }],
+            channels: channels('IN_APP', 'PUSH'),
+            referenceType: 'merchant_offer',
+            referenceId: offer.id,
+            metadata: { replacedOfferId: replaced.id, approvedBy: adminId },
+          });
+        }
 
         // Event: New Offer Published — broadcast to all active employees.
         // Individual employees can opt out via notification preferences.
@@ -565,7 +840,10 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
 
         const newOffer = await prisma.merchantOffer.findFirst({
           where: { id: newOfferId, deletedAt: null },
-          include: { redemption: { select: { redemptionType: true } } },
+          include: {
+            redemption: { select: { redemptionType: true, configuration: true } },
+            merchant: { select: { category: { select: { name: true, isActive: true } } } },
+          },
         });
 
         if (!newOffer) {
@@ -573,6 +851,11 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
             `[OFFER_REPLACEMENT] ❌ Replacement offer not found or was deleted: ${newOfferId}`,
           );
           throw new Error(`Replacement offer not found or was deleted: ${newOfferId}`);
+        }
+        if (!newOffer.merchant.category?.isActive || isOtherCategoryName(newOffer.merchant.category.name)) {
+          throw new OfferApprovalValidationError(
+            'Assign an active platform category to the merchant before approving this offer.',
+          );
         }
 
         console.log(`[OFFER_REPLACEMENT] ✅ New offer found:`, {
@@ -585,21 +868,59 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
 
         const oldOfferId = meta.currentOfferId ?? newOffer.replacesOfferId;
 
-        if (oldOfferId) {
-          console.log(`[OFFER_REPLACEMENT] Archiving old offer: ${oldOfferId}`);
-
-          await prisma.merchantOffer.update({
-            where: { id: oldOfferId },
-            data: {
-              status: "ARCHIVED",
-            },
-          });
-          console.log(
-            `[OFFER_REPLACEMENT] ✅ Old offer archived: ${oldOfferId}`,
-          );
-        }
-
         await prisma.$transaction(async (tx) => {
+          if (isEvergreenOffer(newOffer)) {
+            // Serialise the branch hand-off with every other Evergreen approval.
+            await tx.$queryRaw`SELECT id FROM "merchants" WHERE id = ${newOffer.merchantId} FOR UPDATE`;
+          }
+          await validateMerchantOfferApproval(
+            tx,
+            newOffer.merchantId,
+            {
+              id: newOffer.id,
+              isForever: newOffer.isForever,
+              startDate: newOffer.startDate,
+              endDate: newOffer.endDate,
+            },
+            {
+              isReplacement: !!oldOfferId,
+              replacementTargetId: oldOfferId ?? null,
+            },
+          );
+
+          if (isEvergreenOffer(newOffer)) {
+            await replaceOverlappingEvergreenBranches(tx, newOffer.merchantId, newOffer);
+          }
+
+          if (oldOfferId) {
+            const previousOffer = await tx.merchantOffer.findFirst({
+              where: { id: oldOfferId, deletedAt: null },
+              select: {
+                id: true,
+                isForever: true,
+                startDate: true,
+                endDate: true,
+              },
+            });
+
+            const nextOldStatus =
+              previousOffer && isForeverOffer(previousOffer)
+                ? "REPLACED"
+                : "ARCHIVED";
+
+            // Branch-scoped Evergreens were already reduced above. Marking the
+            // old offer replaced here would incorrectly hide its other branches.
+            if (!previousOffer || !isEvergreenOffer(previousOffer)) {
+
+              console.log(
+                `[OFFER_REPLACEMENT] Updating old offer (${oldOfferId}) status to ${nextOldStatus}`,
+              );
+
+              await tx.merchantOffer.update({ where: { id: oldOfferId }, data: { status: nextOldStatus } });
+              console.log(`[OFFER_REPLACEMENT] ✅ Old offer saved as ${nextOldStatus}: ${oldOfferId}`);
+            }
+          }
+
           await tx.merchantOffer.update({
             where: { id: newOffer.id },
             data: {
@@ -621,19 +942,36 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
               reviewedAt: now,
             },
           });
+
+          await tx.offerReplacementRequest.updateMany({
+            where: { newOfferId: newOffer.id, status: { in: ["PENDING", "AWAITING_APPROVAL"] } },
+            data: { status: "APPROVED", adminId, reviewedAt: now },
+          });
         });
         console.log(
           `[OFFER_REPLACEMENT] ✅ Replacement offer activated: ${newOffer.id}`,
         );
 
-        await publishBusinessNotification({
+        // Spec email M-11 Replacement live.
+        const oldOffer = oldOfferId
+          ? await prisma.merchantOffer.findUnique({ where: { id: oldOfferId }, select: { title: true } })
+          : null;
+        emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
           ...BUSINESS_NOTIFICATION_TEMPLATES.offerApproved(newOffer.title),
           recipients: [{ role: 'merchant', id: newOffer.merchantId }],
           channels: channels('IN_APP', 'PUSH', 'EMAIL'),
           referenceType: 'merchant_offer',
           referenceId: newOffer.id,
           metadata: { replacedOfferId: oldOfferId ?? null, approvedBy: adminId },
-        });
+          actionUrl: `/merchant/offers/${newOffer.id}`,
+          actionLabel: 'View offer',
+          email: mail.m11ReplacementLive({
+            ...(await merchantEmailBase(newOffer.merchantId)),
+            newOfferId: newOffer.id,
+            newOfferTitle: newOffer.title,
+            oldOfferTitle: oldOffer?.title ?? 'your previous offer',
+          }),
+        })));
         await publishBusinessToAdmins({
           type: 'OFFER_REPLACED',
           title: `Offer replaced: ${newOffer.title}`,
@@ -699,26 +1037,27 @@ async function performApprove(queueItem: any, adminId: string, now: Date) {
           email: company.email,
         });
 
-        await prisma.company.update({
-          where: { id: company.id },
-          data: {
-            status: "ACTIVE",
-            approvedAt: now,
-          },
-        });
-        console.log(`[COMPANY_ACTIVATION] ✅ Company updated to ACTIVE`);
+        if (company.status === "PENDING") {
+          await prisma.company.update({
+            where: { id: company.id },
+            data: { status: "APPROVED_PENDING_PAYMENT" },
+          });
+          console.log(`[COMPANY_ACTIVATION] ✅ Company approved; awaiting payment`);
 
-        await prisma.companyStatusHistory.create({
-          data: {
-            companyId: company.id,
-            fromStatus: company.status,
-            toStatus: "ACTIVE",
-            changedBy: adminId,
-            changedByType: "admin",
-            reason: "Approved via action queue",
-          },
-        });
-        console.log(`[COMPANY_ACTIVATION] ✅ Status history created`);
+          await prisma.companyStatusHistory.create({
+            data: {
+              companyId: company.id,
+              fromStatus: company.status,
+              toStatus: "APPROVED_PENDING_PAYMENT",
+              changedBy: adminId,
+              changedByType: "admin",
+              reason: "Approved via action queue; awaiting payment confirmation",
+            },
+          });
+          console.log(`[COMPANY_ACTIVATION] ✅ Status history created`);
+        } else if (company.status !== "APPROVED_PENDING_PAYMENT" && company.status !== "ACTIVE") {
+          throw new CompanyActivationValidationError("Company is no longer pending approval.");
+        }
 
         break;
       }
@@ -771,6 +1110,16 @@ case "PROFILE_EDIT_REQUEST": {
     ALLOWED_FIELDS.includes(field) && Object.keys(merchant).includes(field)
   );
 
+  if (validFields.includes('categoryId') && requestedFields.categoryId != null) {
+    const category = await prisma.category.findFirst({
+      where: { id: requestedFields.categoryId, ...selectableCategoryWhere },
+      select: { id: true },
+    });
+    if (!category) {
+      throw new OfferApprovalValidationError('Select an active platform category for the merchant.')
+    }
+  }
+
   console.log(`[PROFILE_EDIT_REQUEST] Valid fields to update:`, validFields);
 
   // Build update data and simplified changes
@@ -810,7 +1159,6 @@ for (const field of validFields) {
     throw new Error('No fields to update');
   }
 
-  console.log(`[PROFILE_EDIT_REQUEST] Update data:`, updateData);
   console.log(`[PROFILE_EDIT_REQUEST] Simplified changes:`, simplifiedChanges);
 
   // Update merchant
@@ -842,6 +1190,26 @@ for (const field of validFields) {
     },
   });
   console.log(`[PROFILE_EDIT_REQUEST] ✅ Status history created with simplified changes`);
+
+  emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
+    type: 'PROFILE_UPDATED',
+    title: 'Your profile change request was approved',
+    message: `Updated: ${Object.keys(updateData).join(', ')}`,
+    priority: 'NORMAL',
+    recipients: [{ role: 'merchant', id: merchant.id }],
+    channels: channels('IN_APP', 'EMAIL'),
+    referenceType: 'merchant',
+    referenceId: merchant.id,
+    metadata: { approvedBy: adminId, queueItemId: queueItem.id },
+    emailDetail: `Updated: ${Object.keys(updateData).join(', ')}`,
+    actionUrl: '/merchant/profile',
+    actionLabel: 'View change requests',
+    // Spec M-15 Profile update live.
+    email: mail.m15ProfileUpdateLive({
+      ...(await merchantEmailBase(merchant.id)),
+      changedFields: mail.plainFieldList(Object.keys(updateData)),
+    }),
+  })));
 
   break;
 }
@@ -925,33 +1293,35 @@ for (const field of validFields) {
     }
 
     console.log(`[ACTION] Updating queue item to COMPLETED...`);
-    await prisma.actionQueueItem.update({
-      where: { id: queueItem.id },
-      data: {
-        status: "COMPLETED",
-        completedAt: now,
-        metadata: {
-          ...(queueItem.metadata ?? {}),
-          approvedAt: now.toISOString(),
-          approvedBy: adminId,
+    await prisma.$transaction(async (tx) => {
+      await tx.actionQueueItem.update({
+        where: { id: queueItem.id },
+        data: {
+          status: "COMPLETED",
+          completedAt: now,
+          metadata: {
+            ...(queueItem.metadata ?? {}),
+            approvedAt: now.toISOString(),
+            approvedBy: adminId,
+          },
         },
-      },
+      });
+
+      await createAuditLog({
+        actorType: "admin",
+        actorId: adminId,
+        action: "ACTION_QUEUE_APPROVED",
+        // Must match the read-side filter in the audit log API.
+        entityType: "action_queue",
+        entityId: queueItem.id,
+        changes: {
+          from: previousStatus,
+          to: "COMPLETED",
+          queueType: queueItem.type,
+        } as any,
+      }, tx);
     });
     console.log(`[ACTION] ✅ Queue item updated to COMPLETED`);
-
-    console.log(`[AUDIT] Creating audit log...`);
-    await createAuditLog({
-      actorType: "admin",
-      actorId: adminId,
-      action: "ACTION_QUEUE_APPROVED",
-      entityType: "ACTION_QUEUE",
-      entityId: queueItem.id,
-      changes: {
-        from: previousStatus,
-        to: "COMPLETED",
-        queueType: queueItem.type,
-      } as any,
-    });
     console.log(`[AUDIT] ✅ Audit log created`);
     console.log("========================================");
     console.log(`✅ APPROVE ACTION QUEUE - SUCCESS`);
@@ -981,14 +1351,48 @@ async function performReject(
   adminId: string,
   rejectionReason: string,
   now: Date,
+  emailWarnings: string[] = [],
 ) {
-  const kind: EntityKind = getEntityKindFromReferenceType(
-    queueItem.referenceType,
+  // Offer queue items are always offers, whatever referenceType they were
+  // created with (some replacement items carry referenceType "merchant", which
+  // would otherwise reject the whole merchant).
+  const kind: EntityKind = (
+    queueItem.type === "OFFER_REPLACEMENT" || queueItem.type === "FIRST_OFFER_APPROVAL"
+      ? "MERCHANT_OFFER"
+      : getEntityKindFromReferenceType(queueItem.referenceType)
   ) as EntityKind;
   const meta = (queueItem.metadata as Record<string, unknown> | null) ?? {};
   const previousStatus = queueItem.status;
 
-  if (kind === "MERCHANT_OFFER") {
+  if (queueItem.type === "PROFILE_EDIT_REQUEST") {
+    // A rejected change request only closes the request: the merchant keeps
+    // its current status and profile. (referenceType is "merchant", so without
+    // this branch the whole merchant would be marked REJECTED.)
+    const merchantId = queueItem.merchantId ?? queueItem.referenceId;
+    const subject = meta.branchName ? `branch "${meta.branchName}" location` : "profile";
+    emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
+      type: 'PROFILE_UPDATED',
+      title: `Your ${subject} change request was rejected`,
+      message: `Reason: ${rejectionReason}`,
+      priority: 'NORMAL',
+      recipients: [{ role: 'merchant', id: merchantId }],
+      channels: channels('IN_APP', 'EMAIL'),
+      referenceType: 'merchant',
+      referenceId: merchantId,
+      metadata: { rejectedBy: adminId, rejectionReason, queueItemId: queueItem.id },
+      emailDetail: `Reason: ${rejectionReason}`,
+      actionUrl: '/merchant/profile',
+      actionLabel: 'View change requests',
+      // Spec M-16 Profile update not approved.
+      email: mail.m16ProfileUpdateNotApproved({
+        ...(await merchantEmailBase(merchantId)),
+        changedFields: meta.branchName
+          ? `the location of branch "${meta.branchName}"`
+          : mail.plainFieldList(Object.keys((meta.changes as Record<string, unknown> | undefined) ?? {})) || 'your profile',
+        reason: rejectionReason || 'Not provided',
+      }),
+    })));
+  } else if (kind === "MERCHANT_OFFER") {
     const offerId =
       (meta.offerId as string | undefined) ??
       (meta.newOfferId as string | undefined) ??
@@ -1020,16 +1424,43 @@ async function performReject(
             rejectionReason: rejectionReason ?? null,
           },
         });
+
+        await tx.offerReplacementRequest.updateMany({
+          where: { newOfferId: offer.id, status: { in: ["PENDING", "AWAITING_APPROVAL"] } },
+          data: {
+            status: "REJECTED",
+            adminId,
+            adminNotes: rejectionReason ?? null,
+            reviewedAt: now,
+          },
+        });
       });
       if (offer) {
-        await publishBusinessNotification({
+        // Spec email: M-12 replacement, M-10 flash, M-08 evergreen not approved.
+        const base = await merchantEmailBase(offer.merchantId);
+        const reason = rejectionReason || 'Not provided';
+        const oldOffer = offer.replacesOfferId
+          ? await prisma.merchantOffer.findUnique({ where: { id: offer.replacesOfferId }, select: { title: true } })
+          : null;
+        const rejectionEmail = oldOffer
+          ? mail.m12ReplacementNotApproved({ ...base, newOfferId: offer.id, newOfferTitle: offer.title, oldOfferTitle: oldOffer.title, reason })
+          : offer.isFlash
+            ? mail.m10FlashNotApproved({ ...base, offerId: offer.id, offerTitle: offer.title, reason })
+            : isEvergreenOffer(offer)
+              ? mail.m08EvergreenNeedsChange({ ...base, offerId: offer.id, offerTitle: offer.title, reason })
+              : null;
+        emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
+          email: rejectionEmail,
           ...BUSINESS_NOTIFICATION_TEMPLATES.offerRejected(offer.title),
           recipients: [{ role: 'merchant', id: offer.merchantId }],
           channels: channels('IN_APP', 'PUSH', 'EMAIL'),
           referenceType: 'merchant_offer',
           referenceId: offer.id,
           metadata: { rejectedBy: adminId, rejectionReason },
-        });
+          emailDetail: rejectionReason ? `Reason: ${rejectionReason}` : null,
+          actionUrl: `/merchant/offers/${offer.id}`,
+          actionLabel: 'Review offer',
+        })));
       }
     }
   } else if (kind === "MERCHANT") {
@@ -1041,7 +1472,7 @@ async function performReject(
         where: { id: merchant.id },
         data: { status: "REJECTED", rejectionReason },
         });
-        await publishBusinessNotification({
+        emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
           type: 'MERCHANT_REJECTED',
           title: `Merchant rejected: ${merchant.businessName}`,
           message: 'Your merchant registration was rejected. Review the provided reason for details.',
@@ -1051,14 +1482,15 @@ async function performReject(
           referenceType: 'merchant',
           referenceId: merchant.id,
           metadata: { rejectedBy: adminId, rejectionReason },
-        });
+          emailDetail: rejectionReason ? `Reason: ${rejectionReason}` : null,
+        })));
     }
   } else if (kind === "COMPANY") {
     await prisma.company.update({
       where: { id: queueItem.referenceId },
       data: { status: "SUSPENDED" },
     });
-    await publishBusinessToCompanyAdmins(queueItem.referenceId, {
+    emailWarnings.push(...collectEmailWarnings(await publishBusinessToCompanyAdmins(queueItem.referenceId, {
       type: 'COMPANY_DISABLED',
       title: 'Company access suspended',
       message: 'Your company account has been suspended. Contact support for details.',
@@ -1067,35 +1499,38 @@ async function performReject(
       referenceType: 'company',
       referenceId: queueItem.referenceId,
       metadata: { rejectedBy: adminId, rejectionReason },
-    });
+      emailDetail: rejectionReason ? `Reason: ${rejectionReason}` : null,
+    })));
   }
 
-  await prisma.actionQueueItem.update({
-    where: { id: queueItem.id },
-    data: {
-      status: "FAILED",
-      completedAt: now,
-      metadata: {
-        ...((queueItem.metadata as any) ?? {}),
-        rejectionReason,
-        rejectedBy: adminId,
-        rejectedAt: now.toISOString(),
+  await prisma.$transaction(async (tx) => {
+    await tx.actionQueueItem.update({
+      where: { id: queueItem.id },
+      data: {
+        status: "FAILED",
+        completedAt: now,
+        metadata: {
+          ...((queueItem.metadata as any) ?? {}),
+          rejectionReason,
+          rejectedBy: adminId,
+          rejectedAt: now.toISOString(),
+        },
       },
-    },
-  });
+    });
 
-  await createAuditLog({
-    actorType: "admin",
-    actorId: adminId,
-    action: "ACTION_QUEUE_REJECTED",
-    entityType: "action_queue",
-    entityId: queueItem.id,
-    changes: {
-      from: previousStatus,
-      to: "FAILED",
-      reason: rejectionReason,
-      entityKind: kind,
-    } as any,
+    await createAuditLog({
+      actorType: "admin",
+      actorId: adminId,
+      action: "ACTION_QUEUE_REJECTED",
+      entityType: "action_queue",
+      entityId: queueItem.id,
+      changes: {
+        from: previousStatus,
+        to: "FAILED",
+        reason: rejectionReason,
+        entityKind: kind,
+      } as any,
+    }, tx);
   });
 }
 
@@ -1106,18 +1541,45 @@ async function performRemark(queueItem: any, adminId: string, remark: string) {
     : [];
   remarks.push({ text: remark, by: adminId, at: new Date().toISOString() });
 
-  await prisma.actionQueueItem.update({
-    where: { id: queueItem.id },
-    data: { metadata: { ...existingMeta, remarks } as any },
-  });
+  // Offer remarks are also copied to OfferReview.adminNote, which the merchant
+  // offer page shows. Only the latest remark is kept there (column is 500 chars).
+  // FIRST_OFFER_APPROVAL / OFFER_REPLACEMENT items have referenceType "merchant"
+  // (referenceId = merchant id), so the offer id comes from metadata; referenceId
+  // is only an offer id when referenceType itself is an offer.
+  const kind = getEntityKindFromReferenceType(queueItem.referenceType);
+  const offerId =
+    (existingMeta.newOfferId as string | undefined) ??
+    (existingMeta.offerId as string | undefined) ??
+    (kind === "MERCHANT_OFFER" ? queueItem.referenceId : null);
+  const offer = offerId
+    ? await prisma.merchantOffer.findFirst({
+        where: { id: offerId, deletedAt: null },
+        select: { id: true },
+      })
+    : null;
 
-  await createAuditLog({
-    actorType: "admin",
-    actorId: adminId,
-    action: "ACTION_QUEUE_REMARK_ADDED",
-    entityType: "action_queue",
-    entityId: queueItem.id,
-    changes: { remark } as any,
+  await prisma.$transaction(async (tx) => {
+    await tx.actionQueueItem.update({
+      where: { id: queueItem.id },
+      data: { metadata: { ...existingMeta, remarks } as any },
+    });
+    if (offer) {
+      const adminNote = remark.substring(0, 500);
+      await tx.offerReview.upsert({
+        where: { offerId: offer.id },
+        create: { offerId: offer.id, adminNote },
+        update: { adminNote },
+      });
+    }
+
+    await createAuditLog({
+      actorType: "admin",
+      actorId: adminId,
+      action: "ACTION_QUEUE_REMARK_ADDED",
+      entityType: "action_queue",
+      entityId: queueItem.id,
+      changes: { remark } as any,
+    }, tx);
   });
 }
 
@@ -1126,11 +1588,22 @@ async function performEditAndApprove(
   adminId: string,
   edits: Record<string, unknown>,
   now: Date,
+  emailWarnings: string[] = [],
 ) {
   const kind: EntityKind = getEntityKindFromReferenceType(
     queueItem.referenceType,
   ) as EntityKind;
   const meta = (queueItem.metadata as Record<string, unknown> | null) ?? {};
+
+  const auditEdit = (tx?: Parameters<typeof createAuditLog>[1]) =>
+    createAuditLog({
+      actorType: "admin",
+      actorId: adminId,
+      action: "ACTION_QUEUE_EDITED",
+      entityType: "action_queue",
+      entityId: queueItem.id,
+      changes: { edits, entityKind: kind } as any,
+    }, tx);
 
   if (kind === "MERCHANT_OFFER") {
     const offerId =
@@ -1181,7 +1654,10 @@ async function performEditAndApprove(
             update: { maxRedemptions: normalized },
           });
         }
+        await auditEdit(tx);
       });
+    } else {
+      await auditEdit();
     }
   } else if (kind === "MERCHANT") {
     const allowed = [
@@ -1208,21 +1684,17 @@ async function performEditAndApprove(
       }
     }
     if (Object.keys(updateData).length > 0) {
-      await prisma.merchant.update({
-        where: { id: queueItem.referenceId },
-        data: { ...updateData } as any,
+      await prisma.$transaction(async (tx) => {
+        await tx.merchant.update({
+          where: { id: queueItem.referenceId },
+          data: { ...updateData } as any,
+        });
+        await auditEdit(tx);
       });
+    } else {
+      await auditEdit();
     }
   }
 
-  await createAuditLog({
-    actorType: "admin",
-    actorId: adminId,
-    action: "ACTION_QUEUE_EDITED",
-    entityType: "action_queue",
-    entityId: queueItem.id,
-    changes: { edits, entityKind: kind } as any,
-  });
-
-  await performApprove(queueItem, adminId, now);
+  await performApprove(queueItem, adminId, now, emailWarnings);
 }

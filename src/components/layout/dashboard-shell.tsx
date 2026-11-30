@@ -14,7 +14,6 @@ import type { PublicBranding } from '@/features/admin/settings/login-branding/se
 const pageTitles: Record<string, string> = {
   '/admin': 'Admin Overview',
   '/admin/action-queue': 'Action Queue',
-  '/admin/offers/replacements': 'Replacement Reviews',
   '/admin/merchants': 'Merchants',
   '/admin/categories': 'Categories',
   '/admin/companies': 'Companies',
@@ -35,12 +34,12 @@ const pageTitles: Record<string, string> = {
   '/merchant/profile': 'Profile',
   '/merchant/notifications': 'Notifications',
   '/merchant/settings': 'Settings',
-  '/company': 'Company Overview',
   '/company/employees': 'Employees',
-  '/company/analytics': 'Analytics',
-  '/company/billing': 'Billing',
   '/company/notifications': 'Notifications',
+  '/company/complaints': 'Support',
+  '/company/details': 'Company',
   '/company/settings': 'Settings',
+  '/company': 'Company Overview',
   '/employee': 'Employee Home',
   '/employee/offers': 'Available Offers',
   '/employee/saved': 'Saved Offers',
@@ -109,7 +108,7 @@ export function DashboardShell({ children, branding }: DashboardShellProps) {
   const title = Object.entries(pageTitles).find(([path]) => pathname.startsWith(path))?.[1] ?? 'Dashboard'
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex h-screen overflow-hidden">
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-30 md:hidden"
@@ -134,7 +133,7 @@ export function DashboardShell({ children, branding }: DashboardShellProps) {
         />
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Navbar
           title={title}
           onMenuClick={() => setSidebarOpen(true)}
@@ -142,7 +141,7 @@ export function DashboardShell({ children, branding }: DashboardShellProps) {
           userEmail={user?.email}
           userRole={user?.adminRole}
         />
-        <main className="min-w-0 flex-1 overflow-y-auto p-6">
+        <main className="relative min-w-0 flex-1 overflow-y-auto p-6">
           {children}
         </main>
       </div>

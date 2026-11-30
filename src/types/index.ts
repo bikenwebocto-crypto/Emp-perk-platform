@@ -66,6 +66,9 @@ export interface CompanyAdminSummary {
   createdAt: Date
   /** True when the admin was promoted from an employee and can be reverted. */
   hasEmployeeRecord?: boolean
+  /** Outcome of the latest invitation email; null when none was recorded. */
+  inviteStatus?: 'SENT' | 'FAILED' | null
+  inviteStatusAt?: Date | string | null
 }
 
 export interface CompanyWithAdmins extends CompanyContact {
@@ -81,9 +84,9 @@ export type RealtimeEventType =
   | 'ANALYTICS_UPDATED' | 'ISSUE_REPORTED'
   | 'NOTIFICATION_CREATED' | 'EMPLOYEE_STATUS_CHANGED';
 
-export type BranchType = 'IN_STORE' | 'ONLINE';
+export type BranchType = 'IN_STORE' | 'ONLINE' | 'BOTH';
 export type BranchStatus = 'ACTIVE' | 'INACTIVE' | 'CLOSED';
-export type BranchDisplayType = 'IN_STORE' | 'ONLINE_DELIVERY' | 'ONLINE_DIGITAL';
+export type BranchDisplayType = 'IN_STORE' | 'ONLINE_DELIVERY' | 'ONLINE_DIGITAL' | 'BOTH';
 
 // ============================================================
 // API RESPONSE TYPES
@@ -300,7 +303,7 @@ export interface OfferWithMerchant {
   discountPercent: number | null;
   minimumSpend: number | null;
   startDate: Date;
-  endDate: Date;
+  endDate: Date | null;
   status: OfferStatus;
   redemptionCode: string | null;
   merchant: {
@@ -488,6 +491,8 @@ export interface ColumnDef<T> {
   align?: 'left' | 'center' | 'right';
   width?: string;
   render?: (item: T) => React.ReactNode;
+  /** Value used for client-side sorting when it differs from item[key] (nested/derived fields). */
+  sortValue?: (item: T) => string | number | null | undefined;
 }
 
 // ============================================================================

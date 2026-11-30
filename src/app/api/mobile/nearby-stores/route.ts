@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { internalError, badRequest } from '@/lib/employee-helpers'
 import { getAuthenticatedMobileEmployee } from '@/lib/mobile-auth'
 import { haversineKm } from '@/lib/distance'
+import { getVisibleScope } from '@/lib/offers/visible-merchants'
 
 const DEFAULT_RADIUS_KM = 10
 
@@ -71,6 +72,8 @@ export async function GET(request: NextRequest) {
         status: 'ACTIVE',
         latitude: { not: null },
         longitude: { not: null },
+        // Only branches covered by the merchant's LIVE Evergreen (one-perk rule).
+        id: { in: (await getVisibleScope()).branchIds },
         merchant: { is: { status: 'ACTIVE', deletedAt: null } },
       },
       include: {

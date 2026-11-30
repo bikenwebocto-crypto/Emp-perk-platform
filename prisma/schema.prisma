@@ -36,23 +36,154 @@ model AdminUser {
 }
 
 model Account {
-  authUserId    String         @id @default(uuid()) @db.Uuid
-  email         String         @unique @db.VarChar(255)
-  role          AccountRole
-  profileType   ProfileType
-  status        AccountStatus  @default(PENDING)
-  createdBy     String?        @db.VarChar(255)
-  changedBy     String?        @db.VarChar(255)
-  lastLoginAt   DateTime?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  employees     Employee[]     @relation("EmployeeAccount")
-  merchants     Merchant[]
-  companyAdmins CompanyAdmin[] @relation("CompanyAdminAccount")
+  authUserId             String                @id @default(uuid()) @db.Uuid
+  email                  String                @unique @db.VarChar(255)
+  role                   AccountRole
+  profileType            ProfileType
+  status                 AccountStatus         @default(PENDING)
+  createdBy              String?               @db.VarChar(255)
+  changedBy              String?               @db.VarChar(255)
+  lastLoginAt            DateTime?
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+  employees              Employee[]            @relation("EmployeeAccount")
+  merchants              Merchant[]
+  companyAdmins          CompanyAdmin[]        @relation("CompanyAdminAccount")
+  mfaRecoveryRequests    MfaRecoveryRequest[]  @relation("MfaRecoverySubject")
+  mfaRecoveryToApprove   MfaRecoveryRequest[]  @relation("MfaRecoveryAssignedApprover")
+  mfaApproverAssignments MfaRecoveryApprover[] @relation("MfaApproverSubject")
+  mfaApproverFor         MfaRecoveryApprover[] @relation("MfaApproverAccount")
 
   @@index([role])
   @@index([status])
   @@map("accounts")
+}
+
+// ─────────────────────────────────────────────────────────────
+// MFA recovery (admin-managed). See src/lib/mfa-recovery/README.md.
+// ─────────────────────────────────────────────────────────────
+
+model MfaRecoveryRequest {
+  id                        String                @id @default(uuid()) @db.Uuid
+  accountId                 String                @db.Uuid
+  requestedByAccountId      String                @db.Uuid
+  accountRole               AccountRole
+  registeredEmail           String                @db.VarChar(255)
+  registeredPhone           String?               @db.VarChar(50)
+  reason                    String
+  recoveryType              MfaRecoveryType
+  status                    MfaRecoveryStatus     @default(PENDING)
+  /// Set to accountId while the request is open, NULL once it is terminal.
+  /// The unique index makes "one open request per account" race-safe.
+  activeKey                 String?               @unique @db.VarChar(64)
+  /// Emergency only: approver snapshot taken when the request was created.
+  assignedApproverAccountId String?               @db.Uuid
+  requestedAt               DateTime              @default(now())
+  expiresAt                 DateTime
+  reviewedByAccountId       String?               @db.Uuid
+  reviewedAt                DateTime?
+  otpSentAt                 DateTime?
+  otpSendCount              Int                   @default(0)
+  otpVerifiedAt             DateTime?
+  approvedByAccountId       String?               @db.Uuid
+  approvedAt                DateTime?
+  rejectedByAccountId       String?               @db.Uuid
+  rejectedAt                DateTime?
+  rejectionReason           String?
+  resetAt                   DateTime?
+  resetFactorIds            String[]              @default([])
+  resetError                String?
+  newFactorId               String?               @db.VarChar(64)
+  completedAt               DateTime?
+  createdAt                 DateTime              @default(now())
+  updatedAt                 DateTime              @updatedAt
+  account                   Account               @relation("MfaRecoverySubject", fields: [accountId], references: [authUserId], onDelete: Cascade)
+  assignedApprover          Account?              @relation("MfaRecoveryAssignedApprover", fields: [assignedApproverAccountId], references: [authUserId], onDelete: SetNull)
+  otps                      MfaRecoveryOtp[]
+  auditLogs                 MfaRecoveryAuditLog[]
+
+  @@index([accountId])
+  @@index([status, recoveryType])
+  @@index([assignedApproverAccountId, status])
+  @@index([createdAt])
+  @@map("mfa_recovery_requests")
+}
+
+model MfaRecoveryOtp {
+  id                String             @id @default(uuid()) @db.Uuid
+  recoveryRequestId String             @db.Uuid
+  otpHash           String             @db.VarChar(128)
+  expiresAt         DateTime
+  attempts          Int                @default(0)
+  maxAttempts       Int                @default(5)
+  verifiedAt        DateTime?
+  consumedAt        DateTime?
+  createdAt         DateTime           @default(now())
+  recoveryRequest   MfaRecoveryRequest @relation(fields: [recoveryRequestId], references: [id], onDelete: Cascade)
+
+  @@index([recoveryRequestId, createdAt])
+  @@map("mfa_recovery_otps")
+}
+
+/// Assignment history. At most one active row per super admin (partial unique
+/// index in the migration); old rows are kept with isActive = false.
+model MfaRecoveryApprover {
+  id                  String    @id @default(uuid()) @db.Uuid
+  superAdminAccountId String    @db.Uuid
+  approverAccountId   String    @db.Uuid
+  assignedAt          DateTime  @default(now())
+  assignedByAccountId String    @db.Uuid
+  isActive            Boolean   @default(true)
+  revokedAt           DateTime?
+  revokedByAccountId  String?   @db.Uuid
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  superAdmin          Account   @relation("MfaApproverSubject", fields: [superAdminAccountId], references: [authUserId], onDelete: Cascade)
+  approver            Account   @relation("MfaApproverAccount", fields: [approverAccountId], references: [authUserId], onDelete: Cascade)
+
+  @@index([superAdminAccountId, isActive])
+  @@index([approverAccountId, isActive])
+  @@map("mfa_recovery_approvers")
+}
+
+model MfaRecoveryAuditLog {
+  id                String              @id @default(uuid()) @db.Uuid
+  recoveryRequestId String?             @db.Uuid
+  /// Account the action is about (request owner, or super admin whose approver changed).
+  subjectAccountId  String?             @db.Uuid
+  actorAccountId    String?             @db.Uuid
+  actorRole         String              @db.VarChar(50)
+  action            String              @db.VarChar(100)
+  previousStatus    MfaRecoveryStatus?
+  newStatus         MfaRecoveryStatus?
+  metadata          Json?
+  ipAddress         String?             @db.VarChar(45)
+  createdAt         DateTime            @default(now())
+  recoveryRequest   MfaRecoveryRequest? @relation(fields: [recoveryRequestId], references: [id], onDelete: SetNull)
+
+  @@index([recoveryRequestId, createdAt])
+  @@index([subjectAccountId, createdAt])
+  @@index([action])
+  @@map("mfa_recovery_audit_logs")
+}
+
+enum MfaRecoveryType {
+  STANDARD
+  SUPER_ADMIN_EMERGENCY
+}
+
+enum MfaRecoveryStatus {
+  PENDING
+  UNDER_REVIEW
+  OTP_SENT
+  OTP_VERIFIED
+  APPROVED
+  MFA_RESET
+  AWAITING_NEW_MFA
+  COMPLETED
+  REJECTED
+  EXPIRED
+  FAILED
 }
 
 model Company {
@@ -112,7 +243,7 @@ model CompanyBilling {
   billingEmail         String?       @db.VarChar(255)
   billingCycle         String        @default("monthly") @db.VarChar(20)
   pricePerEmployee     Decimal       @default(5.0) @db.Decimal(10, 2)
-  currency             String        @default("GBP") @db.VarChar(3)
+  currency             String        @default("EUR") @db.VarChar(3)
   stripeCustomerId     String?       @db.VarChar(255)
   stripeSubscriptionId String?       @db.VarChar(255)
   currentPeriodStart   DateTime?
@@ -140,6 +271,10 @@ model CompanyAdmin {
   isPrimary        Boolean               @default(false)
   isActive         Boolean               @default(true)
   lastLoginAt      DateTime?
+  /// Outcome of the latest invitation email ('SENT' | 'FAILED'). Business state;
+  /// the audit log keeps the full attempt history but is not read for decisions.
+  inviteStatus     String?               @db.VarChar(16)
+  inviteStatusAt   DateTime?
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
   accountId        String?               @db.Uuid
@@ -228,6 +363,24 @@ enum DeactivationRequestStatus {
   APPROVED
   REJECTED
   CANCELLED
+}
+
+/// Merchant requests are reviewed by an admin before sign-in is disabled.
+model MerchantDeactivationRequest {
+  id           String                    @id @default(uuid()) @db.Uuid
+  merchantId   String                    @db.Uuid
+  reason       String?
+  status       DeactivationRequestStatus @default(PENDING)
+  reviewedById String?                   @db.Uuid
+  reviewNote   String?
+  reviewedAt   DateTime?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  merchant     Merchant                  @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId, status])
+  @@index([status, createdAt])
+  @@map("merchant_deactivation_requests")
 }
 
 model EmployeeAddress {
@@ -322,6 +475,7 @@ model Merchant {
   deletedById         String?                      @db.Uuid
   accountId           String?                      @db.Uuid
   actionQueueItems    ActionQueueItem[]
+  deactivationRequests MerchantDeactivationRequest[]
   audits              AuditLog[]                   @relation("MerchantAuditLogs")
   heroBanners         HeroBanner[]
   issues              IssueReport[]
@@ -385,6 +539,7 @@ model MerchantBranch {
   status             BranchStatus @default(ACTIVE)
   storefrontImageUrl String?      @db.VarChar(500)
   wheelchairAccess   Boolean      @default(false)
+  websiteUrl         String?      @db.VarChar(500)
   merchant           Merchant     @relation(fields: [merchantId], references: [id], onDelete: Cascade)
 
   @@index([merchantId])
@@ -419,7 +574,7 @@ model MerchantOffer {
   offerType     String      @db.VarChar(50)
   status        OfferStatus @default(DRAFT)
   startDate     DateTime
-  endDate       DateTime
+  endDate       DateTime? /// null = open-ended (Evergreen offers)
   submittedAt   DateTime?
   reviewedAt    DateTime?
   liveAt        DateTime?
@@ -428,6 +583,9 @@ model MerchantOffer {
   isExclusive   Boolean     @default(false)
   /// Short-duration offer; its window is still startDate → endDate.
   isFlash       Boolean     @default(false)
+  /// Explicitly marks the offer as a Forever offer. This is the simplest
+  /// source of truth for the merchant offer policy and replacement checks.
+  isForever     Boolean     @default(false)
   sortOrder     Int         @default(0)
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -499,6 +657,8 @@ model OfferRedemption {
   id                 String   @id @default(uuid()) @db.Uuid
   offerId            String   @unique @db.Uuid
   redemptionType     String?  @db.VarChar(50)
+  /// Every way the offer can be redeemed, e.g. ["ONLINE_CODE", "VIRTUAL_CARD_AUTO_VERIFY"] for Both.
+  redemptionTypes    String[] @default([])
   configuration      Json?
   maxRedemptions     Int?     @default(0)
   currentRedemptions Int      @default(0)
@@ -1286,6 +1446,8 @@ enum RealtimeEventType {
 enum BranchType {
   IN_STORE
   ONLINE
+  /// Physical store that also sells online.
+  BOTH
 }
 
 enum BranchStatus {
@@ -1672,12 +1834,61 @@ model DemoBooking {
   notes           String?           @db.VarChar(2000)
   status          DemoBookingStatus @default(PENDING)
   meetingLink     String?           @db.VarChar(500)
+  /// Set when the 24h reminder is claimed/sent; the scheduler's dedup key.
+  reminderSentAt  DateTime?
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
 
   @@index([leadId])
   @@index([status, startsAt])
   @@map("demo_bookings")
+}
+
+/// Single-use ledger for invite links. The primary key on jti makes spending a
+/// link race-safe; replaces the former lookup of COMPANY_ADMIN_INVITE_USED audit rows.
+model InviteTokenUse {
+  jti       String   @id @db.VarChar(128)
+  kind      String   @db.VarChar(50)
+  subjectId String   @db.Uuid
+  usedAt    DateTime @default(now())
+
+  @@index([kind, subjectId])
+  @@map("invite_token_uses")
+}
+
+/// Durable idempotency and outcome ledger for scheduled notification work.
+/// One (emailId, subjectId, occurrence) tuple may be delivered only once.
+model ScheduledEmailDispatch {
+  id            String   @id @default(uuid()) @db.Uuid
+  emailId       String   @db.VarChar(32)
+  subjectId     String   @db.Uuid
+  occurrence    String   @db.VarChar(128)
+  status        String   @db.VarChar(20) @default("PROCESSING")
+  attempts      Int      @default(1)
+  lastError     String?
+  deliveredAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([emailId, subjectId, occurrence])
+  @@index([status, updatedAt])
+  @@map("scheduled_email_dispatches")
+}
+
+/// Durable execution log for the single merchant-email scheduler endpoint.
+model ScheduledEmailRun {
+  id          String   @id @default(uuid()) @db.Uuid
+  scheduler   String   @db.VarChar(100)
+  status      String   @db.VarChar(20) @default("RUNNING")
+  startedAt   DateTime @default(now())
+  finishedAt  DateTime?
+  attempted   Int      @default(0)
+  delivered   Int      @default(0)
+  failed      Int      @default(0)
+  details     Json?
+
+  @@index([scheduler, startedAt])
+  @@map("scheduled_email_runs")
 }
 
 /// Fixed-window counter backing src/lib/rate-limit.ts. Swappable for Redis by

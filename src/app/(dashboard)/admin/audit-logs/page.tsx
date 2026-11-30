@@ -1,59 +1,148 @@
 'use client'
-import { useState, useMemo } from 'react'
+import { useEffect, useState } from 'react'
 import { PageHeader } from '@/components/shared/page-header'
-import { FilterBar } from '@/components/shared/filter-bar'
+import { TablePagination } from '@/components/shared/table-pagination'
+import { Button } from '@/components/ui/button'
 import { AuditLogTable } from '@/features/audit-logs/components/audit-log-table'
+import { AuditLogDetailDialog } from '@/features/audit-logs/components/audit-log-detail-dialog'
+import { useAuditLogFilterOptions, useAuditLogs } from '@/hooks/queries/use-audit-logs'
 
-type EntityFilter = 'ALL' | 'merchant' | 'company' | 'employee' | 'offer' | 'system'
+const INITIAL = { action: 'ALL', from: '', to: '' }
 
-const mockLogs = [
-  { id: 'log-001', action: 'MERCHANT_APPROVED', entityType: 'merchant', entityId: 'mer-101', adminName: 'Admin User', ipAddress: '192.168.1.1', createdAt: '2026-05-28T10:30:00' },
-  { id: 'log-002', action: 'COMPANY_ACTIVATED', entityType: 'company', entityId: 'com-301', adminName: 'Admin User', ipAddress: '192.168.1.1', createdAt: '2026-05-28T09:15:00' },
-  { id: 'log-003', action: 'OFFER_CREATED', entityType: 'offer', entityId: 'off-201', adminName: 'Sarah Manager', ipAddress: '10.0.0.5', createdAt: '2026-05-27T16:45:00' },
-  { id: 'log-004', action: 'EMPLOYEE_INVITED', entityType: 'employee', entityId: 'emp-101', adminName: 'Sarah Manager', ipAddress: '10.0.0.5', createdAt: '2026-05-27T14:20:00' },
-  { id: 'log-005', action: 'MERCHANT_SUSPENDED', entityType: 'merchant', entityId: 'mer-005', adminName: 'Admin User', ipAddress: '192.168.1.1', createdAt: '2026-05-26T11:00:00' },
-  { id: 'log-006', action: 'SYSTEM_CONFIG_UPDATED', entityType: 'system', entityId: 'cfg-001', adminName: 'Super Admin', ipAddress: '192.168.1.100', createdAt: '2026-05-26T08:30:00' },
-  { id: 'log-007', action: 'BULK_IMPORT_COMPLETED', entityType: 'employee', entityId: 'imp-001', adminName: 'Admin User', ipAddress: '192.168.1.1', createdAt: '2026-05-25T17:00:00' },
-  { id: 'log-008', action: 'OFFER_ARCHIVED', entityType: 'offer', entityId: 'off-104', adminName: 'Sarah Manager', ipAddress: '10.0.0.5', createdAt: '2026-05-25T13:15:00' },
-  { id: 'log-009', action: 'COMPANY_SUSPENDED', entityType: 'company', entityId: 'com-005', adminName: 'Admin User', ipAddress: '192.168.1.1', createdAt: '2026-05-24T10:00:00' },
-  { id: 'log-010', action: 'PASSWORD_RESET', entityType: 'system', entityId: 'usr-001', adminName: 'Super Admin', ipAddress: '192.168.1.100', createdAt: '2026-05-24T09:00:00' },
-]
+/** `datetime-local` value (viewer's local time) -> ISO instant in UTC for the API. */
+function toIso(local: string): string {
+  if (!local) return ''
+  const d = new Date(local)
+  return isNaN(d.getTime()) ? '' : d.toISOString()
+}
+
+const fieldClass = 'h-9 rounded-md border border-input bg-background px-3 text-sm'
 
 export default function AuditLogsPage() {
-  const [search, setSearch] = useState('')
-  const [entityFilter, setEntityFilter] = useState<EntityFilter>('ALL')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const [filters, setFilters] = useState(INITIAL)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  const filtered = useMemo(() => {
-    return mockLogs.filter((log) => {
-      if (search && !log.action.toLowerCase().includes(search.toLowerCase())) return false
-      if (entityFilter !== 'ALL' && log.entityType !== entityFilter) return false
-      if (dateFrom && new Date(log.createdAt) < new Date(dateFrom)) return false
-      if (dateTo && new Date(log.createdAt) > new Date(dateTo + 'T23:59:59')) return false
-      return true
-    })
-  }, [search, entityFilter, dateFrom, dateTo])
+  const dateInvalid = !!filters.from && !!filters.to && filters.from > filters.to
+
+  // Any filter change starts again from the first page.
+  useEffect(() => {
+    setPage(1)
+  }, [filters, pageSize])
+
+  const set = (key: keyof typeof INITIAL) => (v: string) => setFilters((f) => ({ ...f, [key]: v }))
+
+  const options = useAuditLogFilterOptions()
+  const { data, isLoading, isFetching, isError, error, refetch } = useAuditLogs({
+    action: filters.action,
+    // Never send an invalid range; the API would reject it.
+    from: dateInvalid ? '' : toIso(filters.from),
+    to: dateInvalid ? '' : toIso(filters.to),
+    page,
+    pageSize,
+  })
+  const meta = data?.meta
+
+  // If filters shrink the result set below the current page, go to the last page.
+  useEffect(() => {
+    if (meta && page > meta.totalPages) setPage(meta.totalPages)
+  }, [meta, page])
+
+  const hasFilters = Object.entries(filters).some(([k, v]) => v !== INITIAL[k as keyof typeof INITIAL])
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Audit Logs" description="Track all administrative actions" />
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          searchPlaceholder="Search actions..."
-          filters={[
-            { key: 'entity', label: 'All Entities', options: [{ label: 'Merchant', value: 'merchant' }, { label: 'Company', value: 'company' }, { label: 'Employee', value: 'employee' }, { label: 'Offer', value: 'offer' }, { label: 'System', value: 'system' }], value: entityFilter, onChange: (v) => setEntityFilter(v as EntityFilter) },
-          ]}
-        />
-        <div className="flex items-center gap-2">
-          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="h-9 rounded-md border border-input bg-background px-3 text-sm" />
-          <span className="text-sm text-muted-foreground">to</span>
-          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="h-9 rounded-md border border-input bg-background px-3 text-sm" />
+      <PageHeader
+        title="Audit Logs"
+        description="A read-only record of every action taken on the platform: who did it, what they changed, when, and from where. Click any row for full details."
+      />
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Action
+            <select value={filters.action} onChange={(e) => set('action')(e.target.value)} className={`${fieldClass} min-w-48 text-foreground`}>
+              <option value="ALL">All actions</option>
+              {(options.data?.actions ?? []).map((a) => (
+                <option key={a.value} value={a.value}>
+                  {a.value} ({a.count})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            From
+            <input
+              type="datetime-local"
+              value={filters.from}
+              max={filters.to || undefined}
+              onChange={(e) => set('from')(e.target.value)}
+              className={`${fieldClass} text-foreground`}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            To
+            <input
+              type="datetime-local"
+              value={filters.to}
+              min={filters.from || undefined}
+              onChange={(e) => set('to')(e.target.value)}
+              className={`${fieldClass} text-foreground`}
+            />
+          </label>
+          {hasFilters && (
+            <Button variant="ghost" size="sm" className="h-9" onClick={() => setFilters(INITIAL)}>
+              Clear filters
+            </Button>
+          )}
+          {isFetching && !isLoading && <span className="pb-2 text-xs text-muted-foreground">Updating…</span>}
         </div>
+        {dateInvalid && <p className="text-xs text-destructive">The start must be on or before the end.</p>}
+        {options.isError && <p className="text-xs text-muted-foreground">Action list could not be loaded.</p>}
       </div>
-      <AuditLogTable logs={filtered} />
+
+      {isError ? (
+        <div className="flex flex-col items-center gap-3 py-8">
+          <p className="text-center text-sm text-destructive">
+            {error instanceof Error ? error.message : 'Failed to load audit logs'}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <>
+          {meta && meta.total > 0 && (
+            <p className="text-sm text-muted-foreground">
+              Showing {(meta.page - 1) * meta.pageSize + 1}–{Math.min(meta.page * meta.pageSize, meta.total)} of{' '}
+              {meta.total.toLocaleString()} {hasFilters ? 'matching ' : ''}events · newest first
+            </p>
+          )}
+          <div className={isFetching && !isLoading ? 'opacity-60 transition-opacity' : undefined}>
+            <AuditLogTable
+              logs={data?.data ?? []}
+              isLoading={isLoading}
+              emptyMessage={hasFilters ? 'No audit logs match these filters' : 'No audit logs have been recorded yet'}
+              onSelect={setSelectedId}
+            />
+          </div>
+        </>
+      )}
+
+      {meta && !isError && (
+        <TablePagination
+          page={meta.page}
+          pageSize={meta.pageSize}
+          total={meta.total}
+          totalPages={meta.totalPages}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          pageSizeOptions={[25, 50, 100]}
+        />
+      )}
+
+      <AuditLogDetailDialog id={selectedId} onClose={() => setSelectedId(null)} />
     </div>
   )
 }

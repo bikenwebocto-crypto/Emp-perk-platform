@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { getMerchantFromSession } from '@/lib/merchant-session'
+import { isEvergreenOffer } from '@/lib/offers/evergreen';
 import { createAuditLog } from '@/services/audit-log.service';
+import * as mail from '@/emails/templates/merchant';
+import { merchantEmailBase } from '@/lib/merchant-emails';
+import { channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service';
 
 function unauthorized() {
   return NextResponse.json(
@@ -59,6 +63,12 @@ export async function POST(
     if (offer.status !== "LIVE") {
       return badRequest("Only live offers can be revoked");
     }
+    // Evergreen = isForever flag, open-ended (null endDate) or a >=1-year range.
+    // Checking only the flag let open-ended / long-range Evergreens be stopped.
+    // Only Flash offers may be ended early by the merchant.
+    if (isEvergreenOffer(offer) || !offer.isFlash) {
+      return badRequest("Evergreen offers can't be stopped. Replace it with a new Evergreen offer instead.");
+    }
     console.log(`Revoking offer ${id} for merchant ${merchant.id} by user ${user?.id ?? 'unknown'}`);
     await prisma.$transaction(async (tx) => {
       await tx.merchantOffer.update({
@@ -79,32 +89,52 @@ export async function POST(
           reviewNotes: reason.trim(),
         },
       });
-    });
 
-    try {
-      console.log( {actorType: 'merchant',
-        merchantId: merchant.id,
-        action: "OFFER_REVOKED",
-        entityType: "MERCHANT_OFFER",
-        entityId: id,
-        actorId: user?.id ?? null,
-        metadata: { title: offer.title, reason: reason.trim(), previousStatus: offer.status }})
       await createAuditLog({
         actorType: 'merchant',
         merchantId: merchant.id,
         action: "OFFER_REVOKED",
         entityType: "MERCHANT_OFFER",
         entityId: id,
-        actorId: user?.id ?? null,
         metadata: { title: offer.title, reason: reason.trim(), previousStatus: offer.status },
-      });
-    } catch (auditError) {
-      console.error('Audit log failed (non-fatal):', auditError);
-    }
+      }, tx);
+    });
+
+    const merchantOutcome = await publishBusinessNotification({
+      type: 'OFFER_EXPIRED',
+      title: `Offer revoked: ${offer.title}`,
+      message: 'Your offer has been revoked and is no longer visible to employees.',
+      priority: 'HIGH',
+      recipients: [{ role: 'merchant', id: merchant.id }],
+      channels: channels('IN_APP', 'PUSH', 'EMAIL'),
+      referenceType: 'merchant_offer',
+      referenceId: id,
+      metadata: { reason: reason.trim(), previousStatus: offer.status },
+      emailDetail: `Reason: ${reason.trim()}`,
+      actionUrl: `/merchant/offers/${id}`,
+      actionLabel: 'View offer',
+      // Spec M-29 Flash ended early.
+      email: mail.m29FlashEndedEarly({
+        ...(await merchantEmailBase(merchant.id)),
+        offerTitle: offer.title,
+        endedAt: new Date(),
+      }),
+    });
+    await publishBusinessToAdmins({
+      type: 'OFFER_EXPIRED',
+      title: `Offer revoked by merchant: ${offer.title}`,
+      message: `Reason: ${reason.trim()}`,
+      priority: 'NORMAL',
+      channels: channels('IN_APP'),
+      referenceType: 'merchant_offer',
+      referenceId: id,
+      metadata: { merchantId: merchant.id, reason: reason.trim() },
+    });
 
     return NextResponse.json({
       success: true,
       message: "Offer revoked successfully",
+      emailWarnings: collectEmailWarnings(merchantOutcome),
     });
   } catch (error) {
     return internalError(error);

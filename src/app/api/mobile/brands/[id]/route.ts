@@ -1,8 +1,10 @@
+import { notEndedBy } from '@/lib/offers/end-date';
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { internalError, notFound } from '@/lib/employee-helpers'
 import { getAuthenticatedMobileEmployee } from '@/lib/mobile-auth'
 import { isEvergreenRange, offerRank } from '@/lib/offers/evergreen'
+import { getVisibleScope } from '@/lib/offers/visible-merchants'
 
 // GET /api/mobile/brands/[id]
 //
@@ -20,6 +22,10 @@ export async function GET(
     if (!id) return notFound('Brand not found')
 
     const now = new Date()
+    // Hidden until the merchant's Evergreen offer is approved and LIVE; only
+    // the branches that Evergreen covers are listed (one-perk rule).
+    const scope = await getVisibleScope(now, [id])
+    if (scope.merchantIds.length === 0) return notFound('Brand not found')
     const merchant = await prisma.merchant.findFirst({
       where: {
         id,
@@ -29,14 +35,14 @@ export async function GET(
       include: {
         category: { select: { id: true, name: true, icon: true } },
         branches: {
-          where: { deletedAt: null, status: 'ACTIVE' },
+          where: { id: { in: scope.branchIds }, deletedAt: null, status: 'ACTIVE' },
           orderBy: [{ isPrimary: 'desc' }, { name: 'asc' }],
         },
         offers: {
           where: {
             status: 'LIVE',
             startDate: { lte: now },
-            endDate: { gt: now },
+            AND: [notEndedBy(now)],
           },
           orderBy: [ {isFlash: 'desc'},{ isFeatured: 'desc' }, { createdAt: 'desc' }],
           take: 50,

@@ -1,8 +1,33 @@
+import { categoryLockError } from '@/lib/offers/category-lock'
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getMerchantFromSession } from '@/lib/merchant-session'
 import { Prisma } from "@prisma/client";
-import { generateUniqueOfferCode } from '@/lib/offer-code';
+import {
+  clampOfferCodeLength,
+  generateUniqueOfferCode,
+  isPromoCodeTakenByLiveOffer,
+  isValidOfferCode,
+  PROMO_CODE_TAKEN_MESSAGE,
+} from '@/lib/offer-code';
+import { isEvergreenRange } from '@/lib/offers/evergreen';
+import {
+  branchSelectionFromConfig,
+  channelRedemptionType,
+  channelRedemptionTypes,
+  parseBranchSelection,
+  withBranchSelection,
+  withChannelDetails,
+} from '@/lib/offers/channel';
+import { validateBranchSelection } from '@/lib/offers/channel.server';
+import {
+  firstFlatDiscountError,
+  firstPercentDiscountError,
+  isFlatOfferType,
+  isPercentOfferType,
+  validateFlatDiscount,
+  validatePercentDiscount,
+} from '@/lib/offers/flat-discount';
 import { getRepeatAfterHours, parseRepeatAfterHoursInput, withRepeatAfterHours } from '@/lib/redemption-tracking';
 import { ensureOfferQRCode } from '@/lib/offer-qr';
 
@@ -10,15 +35,8 @@ import { createAuditLog } from '@/services/audit-log.service';
 
 const EDITABLE_STATUSES = ["DRAFT", "VALIDATION_FAILED", "AWAITING_APPROVAL"];
 const VALID_REDEMPTION_TYPES = ['ONLINE_CODE', 'BOOKING_LINK', 'IN_STORE_QR', 'VIRTUAL_CARD_AUTO_VERIFY'] as const;
-const DELETABLE_STATUSES = [
-  "DRAFT",
-  "VALIDATION_FAILED",
-  "REJECTED",
-  "EXPIRED",
-  "REPLACED",
-  "AWAITING_APPROVAL",
-  "ARCHIVED",
-];
+// Only drafts that were never submitted can be deleted; everything else is kept for history.
+const DELETABLE_STATUSES = ["DRAFT"];
 
 function unauthorized() {
   return NextResponse.json(
@@ -48,9 +66,12 @@ function conflict(msg: string) {
   );
 }
 
-function badRequest(message: string) {
+function badRequest(message: string, field?: string) {
   return NextResponse.json(
-    { success: false, error: { code: "VALIDATION", message } },
+    {
+      success: false,
+      error: { code: "VALIDATION", message, ...(field ? { field } : {}) },
+    },
     { status: 400 },
   );
 }
@@ -76,6 +97,31 @@ async function getOwnOffer(merchantId: string, offerId: string) {
       analytics: true,
     },
   });
+}
+
+// Remarks super-admins added on this offer's action-queue items (first offer
+// approval / replacement). Stored in actionQueueItem.metadata.remarks; the
+// offer id is in metadata.offerId or metadata.newOfferId. The admin id is not
+// returned to the merchant.
+async function getAdminRemarks(offerId: string): Promise<{ text: string; at: string }[]> {
+  const items = await prisma.actionQueueItem.findMany({
+    where: {
+      OR: [
+        { metadata: { path: ["offerId"], equals: offerId } },
+        { metadata: { path: ["newOfferId"], equals: offerId } },
+      ],
+    },
+    select: { metadata: true },
+  });
+  return items
+    .flatMap((item) => {
+      const remarks = (item.metadata as { remarks?: unknown } | null)?.remarks;
+      return Array.isArray(remarks) ? remarks : [];
+    })
+    .filter((r): r is { text: string; at: string } =>
+      typeof r?.text === "string" && typeof r?.at === "string")
+    .map((r) => ({ text: r.text, at: r.at }))
+    .sort((a, b) => b.at.localeCompare(a.at));
 }
 
 export async function GET(
@@ -104,9 +150,19 @@ export async function GET(
       });
     }
 
+    const adminRemarks = await getAdminRemarks(offer.id);
+
     return NextResponse.json({
       success: true,
-      data: { ...offer, repeatAfterHours: getRepeatAfterHours(offer.redemption?.configuration) },
+      data: {
+        ...offer,
+        repeatAfterHours: getRepeatAfterHours(offer.redemption?.configuration),
+        ...branchSelectionFromConfig(
+          offer.redemption?.redemptionType,
+          offer.redemption?.configuration,
+        ),
+        adminRemarks,
+      },
     });
   } catch (error) {
     return internalError(error);
@@ -129,10 +185,71 @@ export async function PATCH(
     }
 
     const body = await request.json();
+    if (typeof body?.redemptionCode === "string") body.redemptionCode = body.redemptionCode.trim().toUpperCase(); // ME-15
+    const categoryLock = categoryLockError(body.categoryId, merchant.categoryId);
+    if (categoryLock) return categoryLock;
 
     const repeatAfterHours = parseRepeatAfterHoursInput(body.repeatAfterHours);
     if (!repeatAfterHours.ok) {
       return badRequest("repeatAfterHours must be a positive number");
+    }
+
+    if (typeof body.redemptionCode === 'string' && body.redemptionCode.trim() && !isValidOfferCode(body.redemptionCode.trim())) {
+      return badRequest("3 to 13 letters and numbers", "redemptionCode");
+    }
+    if (
+      typeof body.redemptionCode === 'string' &&
+      body.redemptionCode.trim() &&
+      (await isPromoCodeTakenByLiveOffer(body.redemptionCode, id))
+    ) {
+      return badRequest(PROMO_CODE_TAKEN_MESSAGE, "redemptionCode");
+    }
+
+    // Channel (In-store / Online / Both) + branches; the channel decides redemptionType.
+    const branchSelection = parseBranchSelection(body);
+    if (!branchSelection.ok) return badRequest(branchSelection.error);
+    if (branchSelection.value) {
+      body.redemptionType = channelRedemptionType(branchSelection.value.channel);
+      const branchError = await validateBranchSelection(merchant.id, branchSelection.value, {
+        // Offers already in review must stay complete; drafts may be partial.
+        forSubmit: existing.status === "AWAITING_APPROVAL",
+      });
+      if (branchError) return badRequest(branchError);
+    }
+
+    // Validate the flat discount against the values that will actually be stored
+    // (this route keeps the existing value when a field is omitted/null/empty).
+    if (isFlatOfferType(body.offerType ?? existing.offerType)) {
+      const cfg = (existing.pricing?.configuration as Record<string, unknown>) ?? {};
+      const pick = (v: unknown, fallback: unknown) =>
+        v === undefined || v === null || v === '' ? fallback : v;
+      const flatError = firstFlatDiscountError(
+        validateFlatDiscount(
+          {
+            discountValue: pick(body.discountValue, cfg.amount),
+            minimumSpend: pick(body.minimumSpend, cfg.minimumSpend),
+          },
+          // Offers already in review must stay complete; drafts may be partial.
+          { requireAll: existing.status === "AWAITING_APPROVAL" },
+        ),
+      );
+      if (flatError) return badRequest(flatError);
+    }
+    if (isPercentOfferType(body.offerType ?? existing.offerType)) {
+      const cfg = (existing.pricing?.configuration as Record<string, unknown>) ?? {};
+      const pick = (v: unknown, fallback: unknown) =>
+        v === undefined || v === null || v === '' ? fallback : v;
+      const pctError = firstPercentDiscountError(
+        validatePercentDiscount(
+          {
+            discountPercent: pick(body.discountPercent, cfg.percent),
+            minimumSpend: pick(body.minimumSpend, cfg.minimumSpend),
+            discountMax: pick(body.discountMax, cfg.maximumDiscount),
+          },
+          { requireAll: existing.status === "AWAITING_APPROVAL" },
+        ),
+      );
+      if (pctError) return badRequest(pctError);
     }
 
     const merchantOfferUpdatable: Record<string, unknown> = {};
@@ -142,7 +259,16 @@ export async function PATCH(
     merchantOfferUpdatable.categoryId = merchant.categoryId ?? null;
     if (body.startDate) merchantOfferUpdatable.startDate = new Date(body.startDate);
     if (body.endDate) merchantOfferUpdatable.endDate = new Date(body.endDate);
+    // Evergreen offers are open-ended.
+    else if (body.endDate === null && (body.isForever ?? existing.isForever)) merchantOfferUpdatable.endDate = null;
     if (body.isFlash !== undefined) merchantOfferUpdatable.isFlash = !!body.isFlash;
+
+    const nextStartDate = body.startDate ?? existing.startDate;
+    const nextEndDate = body.endDate === undefined ? existing.endDate : body.endDate;
+    const effectiveForeverValue = Boolean(body.isForever ?? existing.isForever) || isEvergreenRange(nextStartDate, nextEndDate);
+    if (body.isForever !== undefined || body.startDate !== undefined || body.endDate !== undefined) {
+      merchantOfferUpdatable.isForever = effectiveForeverValue;
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       if (Object.keys(merchantOfferUpdatable).length > 0) {
@@ -226,12 +352,16 @@ export async function PATCH(
         body.bookingUrl !== undefined ||
         body.maxRedemptions !== undefined ||
         body.daysOfWeek !== undefined ||
-        repeatAfterHours.value !== undefined
+        repeatAfterHours.value !== undefined ||
+        branchSelection.value !== undefined
       ) {
         const config = (existing.redemption?.configuration as Record<string, unknown>) ?? {};
         let redemptionConfig: Record<string, unknown> = {
           ...config,
         };
+        if (branchSelection.value) {
+          redemptionConfig = withBranchSelection(redemptionConfig, branchSelection.value);
+        }
         if (repeatAfterHours.value !== undefined) {
           redemptionConfig = withRepeatAfterHours(redemptionConfig, repeatAfterHours.value);
         }
@@ -254,13 +384,16 @@ export async function PATCH(
             action: "OFFER_CODE_GENERATED",
             entityType: "MERCHANT_OFFER",
             entityId: id,
-            actorId: merchant?.accountId ?? null,
             metadata: { offerCode: newCode, redemptionType: effectiveType },
-  });
-}
+          }, tx);
+        }
 
         if (body.regenerateOfferCode) {
-          const newCode = await generateUniqueOfferCode();
+          const currentCode = typeof body.redemptionCode === 'string'
+            ? body.redemptionCode.trim()
+            : String(redemptionConfig.code ?? '').trim();
+          const targetLength = clampOfferCodeLength(currentCode.length || 16);
+          const newCode = await generateUniqueOfferCode(targetLength);
           redemptionConfig.code = newCode;
           await createAuditLog({
             actorType: 'merchant',
@@ -268,16 +401,21 @@ export async function PATCH(
             action: "OFFER_CODE_REGENERATED",
             entityType: "MERCHANT_OFFER",
             entityId: id,
-            actorId: merchant?.accountId ?? null,
             metadata: { offerCode: newCode },
-          });
+          }, tx);
         }
+
+        redemptionConfig = withChannelDetails(redemptionConfig);
+        const redemptionTypes = branchSelection.value
+          ? channelRedemptionTypes(branchSelection.value.channel)
+          : undefined;
 
         await tx.offerRedemption.upsert({
           where: { offerId: id },
           create: {
             offerId: id,
             redemptionType: body.redemptionType ?? null,
+            redemptionTypes: redemptionTypes ?? (body.redemptionType ? [body.redemptionType] : []),
             configuration: Object.keys(redemptionConfig).length > 0 ? (redemptionConfig as any) : null,
             maxRedemptions: body.maxRedemptions ?? null,
             currentRedemptions: 0,
@@ -285,6 +423,7 @@ export async function PATCH(
           },
           update: {
             ...(body.redemptionType !== undefined && { redemptionType: body.redemptionType }),
+            ...(redemptionTypes && { redemptionTypes }),
             ...(Object.keys(redemptionConfig).length > 0 && { configuration: (redemptionConfig as any) }),
             // Clearing the last key must still be written.
             ...(repeatAfterHours.value !== undefined && Object.keys(redemptionConfig).length === 0 && {
@@ -312,6 +451,24 @@ export async function PATCH(
             ...(body.replacementReason !== undefined && { replacementReason: body.replacementReason }),
           },
         });
+      }
+
+      const changedFields = Object.keys(body).filter((k) => body[k] !== undefined);
+      if (changedFields.length > 0) {
+        const pick = (src: Record<string, unknown>) =>
+          Object.fromEntries(Object.keys(merchantOfferUpdatable).map((k) => [k, src[k] ?? null]));
+        await createAuditLog({
+          actorType: 'merchant',
+          actorId: merchant.id,
+          action: "OFFER_UPDATED",
+          entityType: "MERCHANT_OFFER",
+          entityId: id,
+          changes: {
+            before: pick(existing as unknown as Record<string, unknown>),
+            after: merchantOfferUpdatable,
+          },
+          metadata: { fields: changedFields, status: existing.status },
+        }, tx);
       }
 
       return tx.merchantOffer.findUnique({
@@ -344,29 +501,31 @@ export async function DELETE(
     const existing = await getOwnOffer(merchant.id, id);
     if (!existing) return notFound();
 
-    if (!DELETABLE_STATUSES.includes(existing.status)) {
+    if (!DELETABLE_STATUSES.includes(existing.status) || existing.liveAt) {
       return forbidden(
-        "Only draft, validation-failed, rejected, expired, replaced, awaiting-approval, or archived offers can be deleted",
+        "Only drafts that were never submitted can be deleted",
       );
     }
 
     // Soft delete — set deletedAt, keep all data and storage assets intact
-    await prisma.merchantOffer.update({
-      where: { id },
-      data: {
-        deletedAt: new Date(),
-        deletedById: merchant.id,
-        deletedByRole: 'merchant',
-      },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.merchantOffer.update({
+        where: { id },
+        data: {
+          deletedAt: new Date(),
+          deletedById: merchant.id,
+          deletedByRole: 'merchant',
+        },
+      });
 
-    await createAuditLog({
-      actorType: 'merchant',
-      actorId: merchant.id,
-      action: "OFFER_DELETED",
-      entityType: "MERCHANT_OFFER",
-      entityId: id,
-      metadata: { title: existing.title, previousStatus: existing.status },
+      await createAuditLog({
+        actorType: 'merchant',
+        actorId: merchant.id,
+        action: "OFFER_DELETED",
+        entityType: "MERCHANT_OFFER",
+        entityId: id,
+        metadata: { title: existing.title, previousStatus: existing.status },
+      }, tx);
     });
 
     return NextResponse.json({ success: true });

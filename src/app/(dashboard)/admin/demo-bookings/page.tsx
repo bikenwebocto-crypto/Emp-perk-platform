@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { AlertTriangle, CalendarClock, Loader2, Mail, RefreshCw, X } from 'lucide-react'
+import { AlertTriangle, CalendarClock, Info, Loader2, Mail, RefreshCw, X } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -11,6 +11,8 @@ import { DialogOverlay, DialogPortal, DialogTitle, DialogDescription } from '@/c
 import { PageHeader } from '@/components/shared/page-header'
 import { FilterBar } from '@/components/shared/filter-bar'
 import { useTablePagination } from '@/hooks/use-table-pagination'
+import { SortableTh } from '@/components/shared/sortable-th'
+import type { SortDir } from '@/hooks/use-table-sort'
 import { showToast } from '@/hooks/use-toast'
 import { cn } from '@/utils/cn'
 import {
@@ -114,30 +116,100 @@ function StatusBadge({ status }: { status: DemoStatus }) {
     </span>
   )
 }
+/** Small "i" icon that reveals an explanation on hover/focus. */
+function InfoTip({ text, className }: { text: string; className?: string }) {
+  return (
+    <span
+      tabIndex={0}
+      role="img"
+      aria-label={text}
+      title={text}
+      className={cn('inline-flex cursor-help text-muted-foreground hover:text-foreground focus:outline-none', className)}
+    >
+      <Info className="h-3.5 w-3.5" />
+    </span>
+  )
+}
+
 function MeetingLinkEditor({
   meetingLink,
+  editable,
+  mutation,
 }: {
   meetingLink: string | null
+  editable: boolean
+  mutation: ReturnType<typeof useMutation<BookingDetail, Error, Record<string, unknown>>>
 }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(meetingLink ?? '')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setValue(meetingLink ?? '')
+    setEditing(false)
+  }, [meetingLink])
+
+  function save() {
+    const v = value.trim()
+    if (!/^https?:\/\/\S+$/i.test(v)) {
+      setError('Enter a valid http(s) link.')
+      return
+    }
+    setError('')
+    mutation.mutate({ meetingLink: v })
+  }
+
   return (
-    <Section title="Meeting link">
+    <Section
+      title="Meeting link"
+      info="Required before a booking can be confirmed. It is included in the confirmation email and calendar invite. Saving the link alone does not email the requester."
+    >
       <div className="space-y-2">
-        {meetingLink ? (
-          <a
-            href={meetingLink}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-sm text-primary hover:underline break-all"
-          >
-            {meetingLink}
-          </a>
+        {editing ? (
+          <>
+            <input
+              type="url"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder="https://teams.microsoft.com/... or https://meet.google.com/..."
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            />
+            {error && <p className="text-xs text-destructive">{error}</p>}
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setEditing(false)} disabled={mutation.isPending}>
+                Cancel
+              </Button>
+              <Button size="sm" onClick={save} disabled={!value.trim() || mutation.isPending}>
+                {mutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+                Save link
+              </Button>
+            </div>
+          </>
         ) : (
-          <p className="text-sm text-muted-foreground">No meeting link set. Add it via Reschedule Meeting.</p>
+          <div className="flex items-start justify-between gap-2">
+            {meetingLink ? (
+              <a
+                href={meetingLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="break-all text-sm text-primary hover:underline"
+              >
+                {meetingLink}
+              </a>
+            ) : (
+              <p className="text-sm text-muted-foreground">No meeting link set yet.</p>
+            )}
+            {editable && (
+              <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+                {meetingLink ? 'Edit' : 'Add link'}
+              </Button>
+            )}
+          </div>
         )}
       </div>
     </Section>
   )
-} 
+}
 function useDebounced<T>(value: T, delay = 300) {
   const [debounced, setDebounced] = useState(value)
   useEffect(() => {
@@ -154,7 +226,23 @@ function slotTime(iso: string) {
 }
 
 export default function AdminDemoBookingsPage() {
-  const { page, setPage, pageSize, resetPage } = useTablePagination({ defaultPageSize: 20 })
+  const { page, setPage, resetPage } = useTablePagination()
+  const [pageSize, setPageSize] = useState(20)
+  const [sortKey, setSortKey] = useState<string | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>('asc')
+
+  // asc -> desc -> off (default schedule order), handled server-side so it spans all pages.
+  function toggleSort(key: string) {
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir('asc')
+    } else if (sortDir === 'asc') {
+      setSortDir('desc')
+    } else {
+      setSortKey(null)
+    }
+    resetPage()
+  }
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<DemoStatus | 'ALL'>('ALL')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -173,8 +261,12 @@ export default function AdminDemoBookingsPage() {
     p.set('pageSize', String(pageSize))
     if (debouncedSearch.trim()) p.set('q', debouncedSearch.trim())
     if (statusFilter !== 'ALL') p.set('status', statusFilter)
+    if (sortKey) {
+      p.set('sort', sortKey)
+      p.set('dir', sortDir)
+    }
     return p
-  }, [page, pageSize, debouncedSearch, statusFilter])
+  }, [page, pageSize, debouncedSearch, statusFilter, sortKey, sortDir])
 
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['admin-demo-bookings', params.toString()],
@@ -222,8 +314,6 @@ export default function AdminDemoBookingsPage() {
         ))}
       </div>
 
-      <DayCalendar date={calendarDate} setDate={setCalendarDate} onSelect={setSelectedId} />
-
       <FilterBar
         searchValue={search}
         onSearchChange={(v) => {
@@ -247,16 +337,16 @@ export default function AdminDemoBookingsPage() {
           </CardContent>
         </Card>
       ) : (
-        <>
-          <div className="overflow-x-auto rounded-lg border">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b bg-muted/30 text-left text-xs font-medium uppercase text-muted-foreground">
-                  <th className="px-4 py-3">When (Nicosia)</th>
-                  <th className="px-4 py-3">Requester</th>
+        <div className="overflow-hidden rounded-lg border">
+          <div className="max-h-[60vh] overflow-auto">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead className="sticky top-0 z-10 bg-muted shadow-[inset_0_-1px_0_hsl(var(--border))]">
+                <tr className="text-left text-xs font-medium uppercase text-muted-foreground">
+                  <SortableTh label="When (Nicosia)" sortKey="startsAt" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="px-4 py-3" />
+                  <SortableTh label="Requester" sortKey="requester" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="px-4 py-3" />
                   <th className="px-4 py-3">Contact</th>
-                  <th className="px-4 py-3">Reference</th>
-                  <th className="px-4 py-3">Status</th>
+                  <SortableTh label="Reference" sortKey="reference" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="px-4 py-3" />
+                  <SortableTh label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="px-4 py-3" />
                 </tr>
               </thead>
               <tbody>
@@ -276,8 +366,8 @@ export default function AdminDemoBookingsPage() {
                       </div>
                       <div className="text-xs text-muted-foreground">{b.lead.companyName}</div>
                     </td>
-                    <td className="px-4 py-3">
-                      <div>{b.lead.email}</div>
+                    <td className="max-w-[260px] px-4 py-3">
+                      <div className="truncate" title={b.lead.email}>{b.lead.email}</div>
                       {b.lead.phone && <div className="text-xs text-muted-foreground">{b.lead.phone}</div>}
                     </td>
                     <td className="px-4 py-3 font-mono text-xs">{b.reference}</td>
@@ -290,30 +380,107 @@ export default function AdminDemoBookingsPage() {
             </table>
           </div>
 
-          {meta && meta.totalPages > 1 && (
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-xs text-muted-foreground">
-                Page {page} of {meta.totalPages} ({meta.total} total)
-              </span>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= meta.totalPages}
-                  onClick={() => setPage((p) => Math.min(meta.totalPages, p + 1))}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
+          {meta && (
+            <TableFooter
+              page={page}
+              pageSize={pageSize}
+              total={meta.total}
+              totalPages={Math.max(1, meta.totalPages)}
+              onPageChange={setPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size)
+                resetPage()
+              }}
+            />
           )}
-        </>
+        </div>
       )}
 
       <BookingDrawer id={selectedId} onClose={() => setSelectedId(null)} />
+      <DayCalendar date={calendarDate} setDate={setCalendarDate} onSelect={setSelectedId} />
+    </div>
+  )
+}
+
+const PAGE_SIZES = [10, 20, 50, 100]
+
+/** Compact page list: 1 … 4 5 6 … 20 */
+function pageList(current: number, total: number): Array<number | '…'> {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1)
+  const pages: Array<number | '…'> = [1]
+  const start = Math.max(2, current - 1)
+  const end = Math.min(total - 1, current + 1)
+  if (start > 2) pages.push('…')
+  for (let p = start; p <= end; p++) pages.push(p)
+  if (end < total - 1) pages.push('…')
+  pages.push(total)
+  return pages
+}
+
+function TableFooter({
+  page,
+  pageSize,
+  total,
+  totalPages,
+  onPageChange,
+  onPageSizeChange,
+}: {
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+  onPageChange: (p: number) => void
+  onPageSizeChange: (size: number) => void
+}) {
+  const from = total === 0 ? 0 : (page - 1) * pageSize + 1
+  const to = Math.min(page * pageSize, total)
+  return (
+    <div className="flex flex-col gap-3 border-t bg-muted/20 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+        <span>
+          Showing <span className="font-medium text-foreground">{from}–{to}</span> of{' '}
+          <span className="font-medium text-foreground">{total}</span>
+        </span>
+        <label className="flex items-center gap-1.5">
+          Rows
+          <select
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+            className="rounded-md border bg-background px-2 py-1 text-xs text-foreground"
+          >
+            {PAGE_SIZES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
+          Previous
+        </Button>
+        {pageList(page, totalPages).map((p, i) =>
+          p === '…' ? (
+            <span key={`gap-${i}`} className="px-1 text-muted-foreground">
+              …
+            </span>
+          ) : (
+            <Button
+              key={p}
+              size="sm"
+              variant={p === page ? 'default' : 'outline'}
+              className="min-w-8 px-2"
+              onClick={() => onPageChange(p)}
+            >
+              {p}
+            </Button>
+          ),
+        )}
+        <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>
+          Next
+        </Button>
+      </div>
     </div>
   )
 }
@@ -523,8 +690,13 @@ function DrawerBody({ id }: { id: string }) {
       if (!res.ok) throw new Error(errorMessage(json, 'Update failed'))
       return json.data as BookingDetail
     },
-    onSuccess: (_data, body) => {
-      showToast({ type: 'success', title: body.startsAt ? 'Booking rescheduled' : 'Status updated' })
+    onSuccess: (data, body) => {
+      const title = body.startsAt ? 'Booking rescheduled' : body.status ? 'Status updated' : 'Meeting link saved'
+      const emailNote =
+        data.emailSent === false && (body.status === 'CONFIRMED' || body.status === 'CANCELLED')
+          ? 'The requester email could not be sent — please contact them manually.'
+          : undefined
+      showToast({ type: emailNote ? 'info' : 'success', title, description: emailNote })
       setPendingCancel(false)
       queryClient.invalidateQueries({ queryKey: ['admin-demo-booking', id] })
       queryClient.invalidateQueries({ queryKey: ['admin-demo-bookings'] })
@@ -561,7 +733,7 @@ function DrawerBody({ id }: { id: string }) {
     )
   }
 
-  const reschedulable = detail.status === 'PENDING' || detail.status === 'CONFIRMED'
+  const reschedulable = detail.status === 'PENDING'
 
   return (
     <>
@@ -603,7 +775,7 @@ function DrawerBody({ id }: { id: string }) {
             <dd>{new Date(detail.createdAt).toLocaleString()}</dd>
           </dl>
         </Section>
-        <MeetingLinkEditor meetingLink={detail.meetingLink} />
+        <MeetingLinkEditor meetingLink={detail.meetingLink} editable={reschedulable} mutation={mutation} />
         <Section title="Requester">
           <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-2 text-sm">
             <dt className="text-muted-foreground">Name</dt>
@@ -627,13 +799,21 @@ function DrawerBody({ id }: { id: string }) {
                 <dd>{detail.lead.hearAbout}</dd>
               </>
             )}
+            <dt className="flex items-center gap-1 text-muted-foreground">
+              Marketing consent
+              <InfoTip text="Whether the requester agreed to be contacted when submitting the Book a Demo form." />
+            </dt>
+            <dd>{detail.lead.consentAt ? `Given ${new Date(detail.lead.consentAt).toLocaleString()}` : 'Not given'}</dd>
           </dl>
         </Section>
 
-        <Section title="Notes from the requester">
+        <Section title="Message from the requester" info="What the requester wrote in the Book a Demo form.">
           <p className="whitespace-pre-wrap text-sm">
-            {detail.notes || <span className="text-muted-foreground">No notes given.</span>}
+            {detail.lead.message || detail.notes || <span className="text-muted-foreground">No message given.</span>}
           </p>
+          {detail.lead.message && detail.notes && detail.notes !== detail.lead.message && (
+            <p className="mt-2 whitespace-pre-wrap text-sm text-muted-foreground">Booking notes: {detail.notes}</p>
+          )}
         </Section>
 
         {reschedulable && <RescheduleSection detail={detail} mutation={mutation} />}
@@ -658,7 +838,18 @@ function DrawerBody({ id }: { id: string }) {
             </Button>
           </div>
         ) : (
-          <div className="flex flex-wrap justify-end gap-2">
+          <>
+          {detail.allowedNextStatuses.includes('CONFIRMED') && !detail.meetingLink && (
+            <p className="flex items-center gap-1.5 text-xs text-amber-700">
+              <Info className="h-3.5 w-3.5 shrink-0" />
+              Add a meeting link above before confirming.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <InfoTip
+              className="mr-auto"
+              text="Confirm emails the requester with the meeting link and a calendar invite. Cancel emails a cancellation notice. Mark completed is internal only (no email)."
+            />
             {detail.allowedNextStatuses.map((s) => {
               const canConfirm = s === 'CONFIRMED' ? (!!detail.startsAt && !!detail.meetingLink) : true
               return (
@@ -675,6 +866,7 @@ function DrawerBody({ id }: { id: string }) {
               )
             })}
           </div>
+          </>
         )}
       </div>
     </>
@@ -724,7 +916,10 @@ function RescheduleSection({
   }
 
   return (
-    <Section title="Reschedule Meeting">
+    <Section
+      title="Reschedule Meeting"
+      info="Move the meeting to another open slot (Nicosia time). The requester is emailed the new time in their own timezone. To only change the link, use Meeting link above."
+    >
       <div className="space-y-2">
         <input
           type="date"
@@ -789,10 +984,13 @@ function RescheduleSection({
   )
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, info, children }: { title: string; info?: string; children: React.ReactNode }) {
   return (
     <section>
-      <h3 className="mb-2 text-sm font-semibold">{title}</h3>
+      <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
+        {title}
+        {info && <InfoTip text={info} />}
+      </h3>
       {children}
     </section>
   )

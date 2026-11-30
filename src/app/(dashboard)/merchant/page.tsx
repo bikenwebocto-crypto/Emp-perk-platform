@@ -8,6 +8,14 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { cn } from '@/utils/cn'
+import { useTableSort } from '@/hooks/use-table-sort'
+import { SortableTh } from '@/components/shared/sortable-th'
+import {
+  branchSelectionFromConfig,
+  branchSetupStatus,
+  channelUsesBranches,
+  countActiveBranches,
+} from '@/lib/offers/channel'
 import {
   ShoppingBag,
   Eye,
@@ -16,8 +24,6 @@ import {
   Gift,
   Plus,
   MapPin,
-  ArrowUpRight,
-  ArrowDownRight,
   Clock,
   ExternalLink,
   Banknote,
@@ -31,8 +37,40 @@ import {
   FileText,
 } from 'lucide-react'
 
+type MerchantOnboardingStep = 'branch' | 'offer' | null
+
+const IN_REVIEW_STATUSES = ['VALIDATION_IN_PROGRESS', 'AWAITING_APPROVAL']
+
+interface PendingEvergreen {
+  id: string
+  title: string
+  submittedAt: string | null
+  channelLabel: string
+  branchLabel: string | null
+}
+
+function describeScope(redemption: { redemptionType?: string | null; configuration?: unknown } | null | undefined) {
+  const sel = branchSelectionFromConfig(redemption?.redemptionType, redemption?.configuration)
+  const channelLabel =
+    sel.channel === 'BOTH' ? 'Both channels' : sel.channel === 'ONLINE' ? 'Online' : 'In-store'
+  const branchLabel = channelUsesBranches(sel.channel)
+    ? sel.allBranches
+      ? 'All branches'
+      : `${sel.branchIds.length} branch${sel.branchIds.length === 1 ? '' : 'es'}`
+    : null
+  return { channelLabel, branchLabel }
+}
+
 interface DashboardData {
   businessName: string
+  /** Set while the merchant has no active branch, or no live offer yet. */
+  onboardingStep: MerchantOnboardingStep
+  /** What's still missing from branch setup (needs an active In-store and Online branch). */
+  branchSetupMessage: string | null
+  /** First evergreen offer currently waiting for admin review (first-time merchants). */
+  pendingEvergreen: PendingEvergreen | null
+  /** Set when the merchant's primary category is inactive (offers hidden from employees). */
+  inactiveCategoryName: string | null
   stats: {
     liveOffers: { value: number; change: number; trend: 'up' | 'down' }
     activeViews: { value: number; change: number; trend: 'up' | 'down' }
@@ -46,6 +84,8 @@ interface DashboardData {
     discount: string
     time: string
     status: 'verified' | 'pending' | 'rejected'
+    discountAmount: number
+    redeemedAt: number | null
   }[]
   activities: {
     type: 'redemption' | 'offer' | 'review' | 'alert'
@@ -72,23 +112,44 @@ function timeAgo(date: string | Date) {
 }
 
 async function fetchDashboard(): Promise<DashboardData> {
-  const [analyticsRes, overviewRes, redemptionsRes, profileRes] = await Promise.all([
+  const [analyticsRes, redemptionsRes, profileRes, branchesRes, offersRes] = await Promise.all([
     fetch('/api/merchant/analytics/summary'),
-    fetch('/api/merchant/profile/business-overview'),
     fetch('/api/merchant/redemptions?pageSize=5'),
     fetch('/api/merchant/profile'),
+    fetch('/api/merchant/branches?status=active'),
+    fetch('/api/merchant/offers?pageSize=50'),
   ])
+  const offersJson = offersRes.ok ? await offersRes.json() : null
+  const offerRows: any[] = Array.isArray(offersJson?.data) ? offersJson.data : []
+  const reviewOffer = offerRows.find(
+    (o) => o.evergreen && IN_REVIEW_STATUSES.includes(o.status),
+  )
+  const pendingEvergreen: PendingEvergreen | null = reviewOffer
+    ? {
+        id: reviewOffer.id,
+        title: reviewOffer.title,
+        submittedAt: reviewOffer.submittedAt ?? reviewOffer.updatedAt ?? null,
+        ...describeScope(reviewOffer.redemption),
+      }
+    : null
+  const branchesJson = branchesRes.ok ? await branchesRes.json() : null
+  const branchSetup = branchSetupStatus(
+    countActiveBranches(Array.isArray(branchesJson?.data) ? branchesJson.data : []),
+  )
 
   const analyticsJson = analyticsRes.ok ? await analyticsRes.json() : null
-  const overviewJson = overviewRes.ok ? await overviewRes.json() : null
   const redemptionsJson = redemptionsRes.ok ? await redemptionsRes.json() : null
   const profileJson = profileRes.ok ? await profileRes.json() : null
 
   const summary = analyticsJson?.data?.summary
   const topOffers: any[] = analyticsJson?.data?.topOffers ?? []
-  const banners = overviewJson?.data?.banners
   const redemptionRows: any[] = redemptionsJson?.data ?? []
   const businessName: string = profileJson?.data?.businessName ?? 'Your Business'
+  const category = profileJson?.data?.category as { name?: string; isActive?: boolean } | null | undefined
+  const inactiveCategoryName: string | null =
+    profileJson?.data && (!category || category.isActive === false)
+      ? category?.name ?? 'Not set'
+      : null
 
   const totalViews = topOffers.reduce((sum: number, o: any) => sum + (o.views ?? 0), 0)
 
@@ -108,6 +169,8 @@ async function fetchDashboard(): Promise<DashboardData> {
       employee: { name: employeeName, initials },
       discount: formatCurrency(r.discountAmount ?? 0),
       time: r.redeemedAt ? timeAgo(r.redeemedAt) : '',
+      discountAmount: Number(r.discountAmount ?? 0),
+      redeemedAt: r.redeemedAt ? new Date(r.redeemedAt).getTime() : null,
       status: (r.isVerified ? 'verified' : r.status === 'REJECTED' ? 'rejected' : 'pending') as 'verified' | 'pending' | 'rejected',
     }
   })
@@ -119,14 +182,20 @@ async function fetchDashboard(): Promise<DashboardData> {
     time: r.time,
   }))
 
+  const liveOffers: number = summary?.liveOffers ?? 0
+
   return {
     businessName,
+    onboardingStep: !branchSetup.complete ? 'branch' : liveOffers === 0 ? 'offer' : null,
+    branchSetupMessage: branchSetup.message,
+    pendingEvergreen,
+    inactiveCategoryName,
     stats: {
       liveOffers: { value: summary?.liveOffers ?? 0, change: 0, trend: 'up' },
       activeViews: { value: totalViews, change: 0, trend: 'up' },
       redemptionCount: { value: summary?.totalRedemptions ?? 0, change: 0, trend: 'up' },
       monthlySavings: { value: formatCurrency(summary?.totalDiscount ?? 0), change: 0, trend: 'up' },
-      activeBookings: { value: banners?.active?.length ?? 0 },
+      activeBookings: { value: 0 }, // banners are admin-managed in V1
     },
     redemptions,
     activities,
@@ -137,13 +206,11 @@ interface DashboardStat {
   title: string
   value: string | number
   href: string
-  trend?: { value: number; isUp: boolean }
-  description?: string
   icon: React.ElementType
   accentClass: string
 }
 
-function DashboardStatCard({ title, value, href, trend, description, icon: Icon, accentClass }: DashboardStat) {
+function DashboardStatCard({ title, value, href, icon: Icon, accentClass }: DashboardStat) {
   return (
     <Link href={href} className="block">
       <Card className="group cursor-pointer transition-all duration-200 hover:shadow-md hover:-translate-y-0.5">
@@ -152,20 +219,6 @@ function DashboardStatCard({ title, value, href, trend, description, icon: Icon,
             <div className="space-y-1.5">
               <p className="text-sm font-medium text-muted-foreground">{title}</p>
               <p className="text-3xl font-bold tracking-tight">{value}</p>
-              {trend && (
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={cn(
-                      'inline-flex items-center gap-0.5 text-xs font-medium',
-                      trend.isUp ? 'text-emerald-600' : 'text-red-600',
-                    )}
-                  >
-                    {trend.isUp ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
-                    {Math.abs(trend.value)}%
-                  </span>
-                  {description && <span className="text-xs text-muted-foreground">vs {description}</span>}
-                </div>
-              )}
             </div>
             <div className={cn('flex h-10 w-10 items-center justify-center rounded-xl', accentClass)}>
               <Icon className="h-5 w-5 text-white" />
@@ -174,6 +227,104 @@ function DashboardStatCard({ title, value, href, trend, description, icon: Icon,
         </CardContent>
       </Card>
     </Link>
+  )
+}
+
+type StepState = 'done' | 'progress' | 'waiting'
+
+const STEP_BADGE: Record<StepState, { label: string; className: string }> = {
+  done: { label: 'Done', className: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' },
+  progress: { label: 'In progress', className: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' },
+  waiting: { label: 'Waiting', className: 'bg-muted text-muted-foreground' },
+}
+
+function GettingStarted({
+  step,
+  offer,
+  branchMessage,
+}: {
+  step: Exclude<MerchantOnboardingStep, null>
+  offer: PendingEvergreen | null
+  branchMessage: string | null
+}) {
+  // 0 = branch, 1 = offer, 2 = review
+  const current = step === 'branch' ? 0 : offer ? 2 : 1
+  // First step reads "Profile done"; while a branch is still missing it says so instead.
+  const titles = [current === 0 ? 'Set up branches' : 'Profile done', 'Submit evergreen offer', 'Under review', 'Live']
+  const steps = titles.map((title, i) => ({
+    title,
+    state: (i < current ? 'done' : i === current ? 'progress' : 'waiting') as StepState,
+  }))
+  const banner =
+    current === 0
+      ? { title: 'Branch setup incomplete', text: branchMessage ?? 'Add an In-store branch and an Online branch, and make sure both are active.', href: '/merchant/branches', cta: 'Go to Branches' }
+      : current === 1
+        ? { title: 'Your profile is set up', text: 'Submit your evergreen offer to go live in the app.', href: '/merchant/offers/create', cta: 'Create offer' }
+        : { title: 'Your evergreen offer is under review', text: 'You will appear in the app once it is approved.', href: null, cta: null }
+  const submitted = offer?.submittedAt
+    ? new Date(offer.submittedAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })
+    : null
+  const summary = offer ? [offer.title, offer.channelLabel, offer.branchLabel].filter(Boolean).join(' · ') : ''
+
+  return (
+    <div className="space-y-6 pb-8">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight">Welcome to Perks &amp; More</h1>
+        <p className="text-sm text-muted-foreground">You are not visible in the app yet.</p>
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-lg border border-blue-300 bg-blue-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-blue-800 dark:bg-blue-950/30">
+        <div>
+          <p className="text-sm font-semibold text-blue-900 dark:text-blue-200">{banner.title}</p>
+          <p className="mt-0.5 text-sm text-blue-800/90 dark:text-blue-300">{banner.text}</p>
+        </div>
+        {banner.href && (
+          <Link href={banner.href}>
+            <Button size="sm" className="gap-1">
+              {banner.cta} <ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </Link>
+        )}
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Your steps</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {steps.map((step, i) => (
+              <li key={step.title} className="rounded-lg border bg-muted/30 p-4">
+                <p className="text-xs text-muted-foreground">Step {i + 1}</p>
+                <p className="mt-1 text-sm font-semibold">{step.title}</p>
+                <span
+                  className={cn(
+                    'mt-2 inline-flex rounded-full px-2 py-0.5 text-xs font-medium',
+                    STEP_BADGE[step.state].className,
+                  )}
+                >
+                  {STEP_BADGE[step.state].label}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </CardContent>
+      </Card>
+
+      {offer && (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">{submitted ? `Submitted ${submitted}` : 'Submitted'}</CardTitle>
+          <CardDescription className="text-sm">{summary}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Link href={`/merchant/offers/${offer.id}`}>
+            <Button variant="outline">View offer</Button>
+          </Link>
+        </CardContent>
+      </Card>
+      )}
+    </div>
   )
 }
 
@@ -187,6 +338,10 @@ export default function MerchantDashboard() {
 
   const d = data ?? {
     businessName: 'Your Business',
+    onboardingStep: null as MerchantOnboardingStep,
+    branchSetupMessage: null as string | null,
+    pendingEvergreen: null as PendingEvergreen | null,
+    inactiveCategoryName: null as string | null,
     stats: {
       liveOffers: { value: 0, change: 0, trend: 'up' as const },
       activeViews: { value: 0, change: 0, trend: 'up' as const },
@@ -198,6 +353,19 @@ export default function MerchantDashboard() {
     activities: [],
   }
   const s = d.stats
+  const redemptionSort = useTableSort<DashboardData['redemptions'][number]>(d.redemptions, {
+    employee: (r) => r.employee.name,
+    code: (r) => r.code,
+    discount: (r) => r.discountAmount,
+    time: (r) => r.redeemedAt,
+    status: (r) => r.status,
+  })
+  const sortProps = { activeKey: redemptionSort.sortKey, dir: redemptionSort.sortDir, onSort: redemptionSort.toggleSort }
+
+  // First-time merchant: evergreen offer submitted, waiting for approval.
+  if (!isLoading && d.onboardingStep) {
+    return <GettingStarted step={d.onboardingStep} offer={d.pendingEvergreen} branchMessage={d.branchSetupMessage} />
+  }
 
   return (
     <div className="space-y-8 pb-8">
@@ -232,6 +400,30 @@ export default function MerchantDashboard() {
         </div>
       </div>
 
+      {!isLoading && d.inactiveCategoryName && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold">
+                Your category &ldquo;{d.inactiveCategoryName}&rdquo; is inactive
+              </p>
+              <p className="text-sm opacity-90">
+                Your business and offers are hidden from employees in the app. Request a category change from admin to become visible again.
+              </p>
+            </div>
+          </div>
+          <Link href="/merchant/profile">
+            <Button size="sm" variant="outline" className="shrink-0">Request category change</Button>
+          </Link>
+        </div>
+      )}
+
+      {(
+      <>
       {/* KPI Cards - Business Overview with Drill-down */}
       <section>
         <div className="mb-4 flex items-center justify-between">
@@ -249,13 +441,11 @@ export default function MerchantDashboard() {
             ))}
           </div>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-3">
             <DashboardStatCard
               title="Live Offers"
               value={s.liveOffers.value}
               href="/merchant/offers"
-              trend={{ value: s.liveOffers.change, isUp: s.liveOffers.trend === 'up' }}
-              description="last week"
               icon={Gift}
               accentClass="bg-blue-600"
             />
@@ -263,8 +453,6 @@ export default function MerchantDashboard() {
               title="Offer Views"
               value={s.activeViews.value.toLocaleString()}
               href="/merchant/analytics"
-              trend={{ value: s.activeViews.change, isUp: s.activeViews.trend === 'up' }}
-              description="last week"
               icon={Eye}
               accentClass="bg-purple-600"
             />
@@ -272,33 +460,15 @@ export default function MerchantDashboard() {
               title="Redemptions"
               value={s.redemptionCount.value}
               href="/merchant/redemptions"
-              trend={{ value: s.redemptionCount.change, isUp: s.redemptionCount.trend === 'up' }}
-              description="last month"
               icon={ShoppingBag}
               accentClass="bg-emerald-600"
-            />
-            <DashboardStatCard
-              title="Campaign Expenditure"
-              value={s.monthlySavings.value}
-              href="/merchant/analytics"
-              trend={{ value: s.monthlySavings.change, isUp: s.monthlySavings.trend === 'up' }}
-              description="last month"
-              icon={Banknote}
-              accentClass="bg-amber-500"
-            />
-            <DashboardStatCard
-              title="Active Bookings"
-              value={s.activeBookings.value}
-              href="/merchant/banners"
-              icon={Sparkles}
-              accentClass="bg-rose-500"
             />
           </div>
         )}
       </section>
 
       {/* Quick Actions */}
-      <section className="grid gap-6 lg:grid-cols-4">
+      <section className="grid gap-6 lg:grid-cols-3">
         <Link href="/merchant/offers" className="block lg:col-span-1">
           <Card className="group cursor-pointer transition-all duration-200 hover:shadow-md hover:-translate-y-0.5 h-full">
             <CardContent className="flex flex-col items-center justify-center gap-2 p-5 text-center h-full">
@@ -334,19 +504,6 @@ export default function MerchantDashboard() {
               <div>
                 <p className="text-sm font-medium">Redemptions</p>
                 <p className="text-xs text-muted-foreground">Track redemptions</p>
-              </div>
-            </CardContent>
-          </Card>
-        </Link>
-        <Link href="/merchant/banners" className="block lg:col-span-1">
-          <Card className="group cursor-pointer transition-all duration-200 hover:shadow-md hover:-translate-y-0.5 h-full">
-            <CardContent className="flex flex-col items-center justify-center gap-2 p-5 text-center h-full">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-100">
-                <Sparkles className="h-5 w-5 text-rose-600" />
-              </div>
-              <div>
-                <p className="text-sm font-medium">Banner Bookings</p>
-                <p className="text-xs text-muted-foreground">Manage sponsored banners</p>
               </div>
             </CardContent>
           </Card>
@@ -393,15 +550,15 @@ export default function MerchantDashboard() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left text-xs text-muted-foreground">
-                    <th className="pb-3 pr-3 font-medium">Employee</th>
-                    <th className="pb-3 pr-3 font-medium">Code</th>
-                    <th className="pb-3 pr-3 font-medium">Discount</th>
-                    <th className="pb-3 pr-3 font-medium">Time</th>
-                    <th className="pb-3 font-medium">Status</th>
+                    <SortableTh label="Employee" sortKey="employee" {...sortProps} className="pb-3 pr-3 font-medium" />
+                    <SortableTh label="Code" sortKey="code" {...sortProps} className="pb-3 pr-3 font-medium" />
+                    <SortableTh label="Discount" sortKey="discount" {...sortProps} className="pb-3 pr-3 font-medium" />
+                    <SortableTh label="Time" sortKey="time" {...sortProps} className="pb-3 pr-3 font-medium" />
+                    <SortableTh label="Status" sortKey="status" {...sortProps} className="pb-3 font-medium" />
                   </tr>
                 </thead>
                 <tbody>
-                  {d.redemptions.map((r, i) => {
+                  {redemptionSort.sorted.map((r, i) => {
                     const statusStyles: Record<string, string> = {
                       verified: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
                       pending: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
@@ -509,6 +666,8 @@ export default function MerchantDashboard() {
           )}
         </CardContent>
       </Card>
+      </>
+      )}
     </div>
   )
 }

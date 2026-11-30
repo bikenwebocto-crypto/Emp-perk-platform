@@ -1,4 +1,5 @@
 'use client'
+import { BillingUnavailable } from '@/components/shared/billing-unavailable'
 import { useEffect, useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -11,8 +12,10 @@ import {
   useChangePassword,
   useRequestCancellation,
   useCompanyProfile,
+  useExportCompanyData,
 } from '@/hooks/queries/use-company-settings'
 import { showToast } from '@/hooks/use-toast'
+import { PASSWORD_RULES, getPasswordError } from '@/lib/validation/credentials'
 import { AlertTriangle, Pencil, Camera, Globe, ExternalLink, Eye, EyeOff, Check, Circle } from 'lucide-react'
 import { ImageUploader } from '@/components/shared/ImageUploader'
 import type { DeferredFile } from '@/components/shared/ImageUploader'
@@ -35,7 +38,7 @@ type FieldConfig = {
 const DETAILS_FIELDS: FieldConfig[] = [
   { name: 'name', label: 'Company name', placeholder: 'Company name' },
   { name: 'phone', label: 'Phone', placeholder: 'Phone number', type: 'tel' },
-  { name: 'website', label: 'Website', placeholder: 'https://example.com', type: 'url' },
+  { name: 'website', label: 'Website', placeholder: 'https://www.yourcompany.com', type: 'url' },
   { name: 'industry', label: 'Industry', placeholder: 'e.g. Technology, Healthcare' },
   { name: 'taxId', label: 'Tax ID', placeholder: 'e.g. 12-3456789' },
   { name: 'approvedDomain', label: 'Approved domain', placeholder: 'e.g. company.com' },
@@ -119,11 +122,6 @@ function CompanyOverview({ company }: { company: Company }) {
           <h2 className="truncate text-lg font-semibold">{company?.name ?? 'Your company'}</h2>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <StatusBadge status={company?.status ?? 'UNKNOWN'} />
-            {company?.billing?.plan && (
-              <span className="rounded-full bg-secondary px-2 py-0.5 font-medium text-secondary-foreground">
-                {company.billing.plan}
-              </span>
-            )}
             {company?.approvedDomain && (
               <span className="flex items-center gap-1">
                 <Globe className="h-3 w-3" /> @{company.approvedDomain}
@@ -383,27 +381,20 @@ function AccountStatusCard({ company, error }: { company: Company; error: unknow
     )
   }
 
-  const b = company?.billing
-  const stats = [
-    { label: 'Billing status', value: b?.billingStatus ?? '—' },
-    { label: 'Plan', value: b?.plan ?? '—' },
-    { label: 'Next renewal', value: fmtDate(b?.renewalDate) },
-    { label: 'Trial', value: b?.isTrial ? `Until ${fmtDate(b?.trialEndsAt)}` : 'No' },
-  ]
-
   return (
     <Card>
       <CardContent className="pt-6">
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {stats.map((s) => (
-            <div key={s.label} className="rounded-md bg-muted/40 p-3">
-              <dt className="text-xs text-muted-foreground">{s.label}</dt>
-              <dd className="mt-1 text-sm font-semibold">{s.value}</dd>
-            </div>
-          ))}
+          <div className="rounded-md bg-muted/40 p-3">
+            <dt className="text-xs text-muted-foreground">Status</dt>
+            <dd className="mt-1 text-sm font-semibold">{company?.status ?? '—'}</dd>
+          </div>
         </dl>
-        <p className="mt-4 text-xs text-muted-foreground">
-          Need a status or billing change? Contact your account manager, or use the cancellation request below.
+        <div className="mt-4">
+          <BillingUnavailable compact />
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          To cancel your subscription, contact us at hello@perksandmore.com.
         </p>
       </CardContent>
     </Card>
@@ -418,15 +409,17 @@ function ChangePasswordCard() {
   const [error, setError] = useState<string | null>(null)
 
   const rules = {
-    length: pwd.next.length >= 8,
+    strong: getPasswordError(pwd.next) === null,
     different: pwd.next.length > 0 && pwd.next !== pwd.current,
     match: pwd.confirm.length > 0 && pwd.next === pwd.confirm,
   }
-  const canSubmit = pwd.current.length > 0 && rules.length && rules.different && rules.match
+  const canSubmit = pwd.current.length > 0 && rules.strong && rules.different && rules.match
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    const strengthError = getPasswordError(pwd.next)
+    if (strengthError) return setError(strengthError)
     if (!canSubmit) return
     try {
       await changePwd.mutateAsync({ currentPassword: pwd.current, newPassword: pwd.next })
@@ -479,7 +472,9 @@ function ChangePasswordCard() {
 
           {pwd.next.length > 0 && (
             <ul className="space-y-1">
-              <Rule ok={rules.length} text="At least 8 characters" />
+              {PASSWORD_RULES.map((r) => (
+                <Rule key={r.id} ok={r.test(pwd.next)} text={r.label} />
+              ))}
               <Rule ok={rules.different} text="Different from current password" />
               <Rule ok={rules.match} text="Passwords match" />
             </ul>
@@ -499,6 +494,44 @@ function ChangePasswordCard() {
 }
 
 /* ================= danger zone ================= */
+
+function ExportDataCard() {
+  const exportData = useExportCompanyData()
+
+  const download = async () => {
+    try {
+      const body = await exportData.mutateAsync()
+      const blob = new Blob([JSON.stringify(body.data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `company-data-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      showToast({ type: 'success', title: 'Data exported' })
+    } catch (err: any) {
+      showToast({ type: 'error', title: 'Export failed', description: err?.message })
+    }
+  }
+
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-medium">Download all data</p>
+          <p className="text-xs text-muted-foreground">
+            Company details, billing, employees and recent redemptions as a JSON file.
+          </p>
+        </div>
+        <LoadingButton variant="outline" loading={exportData.isPending} onClick={download}>
+          Download
+        </LoadingButton>
+      </CardContent>
+    </Card>
+  )
+}
 
 function CancellationCard() {
   const requestCancel = useRequestCancellation()
@@ -646,6 +679,10 @@ export default function CompanySettingsPage() {
         description="Use a strong password you don't use anywhere else. You'll stay signed in on this device."
       >
         <ChangePasswordCard />
+      </Section>
+
+      <Section title="Your data" description="Export a copy of your company's data.">
+        <ExportDataCard />
       </Section>
 
       <Section title="Danger zone" description="Actions that affect your whole company account.">

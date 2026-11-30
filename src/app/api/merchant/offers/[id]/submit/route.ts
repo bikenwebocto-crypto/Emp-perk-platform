@@ -1,11 +1,46 @@
-import { NextRequest, NextResponse } from "next/server";
+import { notEndedBy } from '@/lib/offers/end-date';
+import { categoryLockError } from '@/lib/offers/category-lock'
+import { selectableCategoryWhere } from '@/lib/categories'
+import { NextRequest, NextResponse, after } from "next/server";
 import { prisma } from "@/lib/prisma";
+import {
+  branchSelectionFromConfig,
+  channelRedemptionType,
+  channelRedemptionTypes,
+  MISSING_BRANCHES_CODE,
+  parseBranchSelection,
+  withBranchSelection,
+  withChannelDetails,
+} from "@/lib/offers/channel";
+import { requiredBranchesError, validateBranchSelection } from "@/lib/offers/channel.server";
 import { getMerchantFromSession } from "@/lib/merchant-session";
 import { createAuditLog } from "@/services/audit-log.service";
 import { validateFlashWindow } from "@/lib/offers/flash";
 import {
+  firstFlatDiscountError,
+  firstPercentDiscountError,
+  isFlatOfferType,
+  isPercentOfferType,
+  validateFlatDiscount,
+  validatePercentDiscount,
+} from "@/lib/offers/flat-discount";
+import {
+  EVERGREEN_LIVE_MESSAGE,
+  EvergreenActivationError,
+  assertEvergreenActivationAllowed,
+  isEvergreenOffer,
+  isEvergreenRange,
+  shouldAutoActivateEvergreen,
+  validateMerchantForeverOfferPolicy,
+} from "@/lib/offers/evergreen";
+import { notifyEvergreenBroadcast, notifyEvergreenMerchant } from "@/lib/offers/evergreen-notifications";
+import * as mail from "@/emails/templates/merchant";
+import { merchantEmailBase } from "@/lib/merchant-emails";
+import { ensureOfferQRCode } from "@/lib/offer-qr";
+import {
   BUSINESS_NOTIFICATION_TEMPLATES,
   channels,
+  collectEmailWarnings,
   publishBusinessNotification,
   publishBusinessToAdmins,
 } from "@/services/business-notification.service";
@@ -15,6 +50,11 @@ import {
   withRepeatAfterHours,
 } from "@/lib/redemption-tracking";
 import { getCurrentUser } from "@/lib/supabase/server";
+import {
+  isPromoCodeTakenByLiveOffer,
+  isValidOfferCode,
+  PROMO_CODE_TAKEN_MESSAGE,
+} from "@/lib/offer-code";
 
 function unauthorized() {
   return NextResponse.json(
@@ -40,6 +80,16 @@ function forbidden(msg: string) {
   return NextResponse.json(
     { success: false, error: { code: "FORBIDDEN", message: msg } },
     { status: 403 },
+  );
+}
+
+function badRequest(message: string, field?: string) {
+  return NextResponse.json(
+    {
+      success: false,
+      error: { code: "VALIDATION", message, ...(field ? { field } : {}) },
+    },
+    { status: 400 },
   );
 }
 
@@ -108,7 +158,7 @@ function runQualityChecks(body: any): {
   }
 
   if (!body.startDate) errors.startDate = "Start date is required";
-  if (!body.endDate) errors.endDate = "End date is required";
+  if (!body.endDate && !body.isForever) errors.endDate = "End date is required";
   if (
     body.startDate &&
     body.endDate &&
@@ -117,13 +167,15 @@ function runQualityChecks(body: any): {
     errors.endDate = "End date must be after start date";
   if (body.redemptionType === "ONLINE_CODE") {
     if (!String(body.bookingUrl ?? "").trim()) errors.bookingUrl = "Booking URL is required";
-    if (!String(body.redemptionCode ?? "").trim()) errors.redemptionCode = "Offer code is required";
+    const redemptionCode = String(body.redemptionCode ?? "").trim();
+    if (!redemptionCode) {
+      errors.redemptionCode = "Offer code is required";
+    } else if (!isValidOfferCode(redemptionCode)) {
+      errors.redemptionCode = "3 to 13 letters and numbers";
+    }
   }
   const flashError = validateFlashWindow(body.isFlash, body.startDate, body.endDate);
   if (flashError && !errors.endDate) errors.endDate = flashError;
-  if (!body.termsAndConditions)
-    errors.termsAndConditions = "Terms and conditions are required";
-  if (!body.categoryId) errors.categoryId = "Category is required";
   if (body.imageUrls && Array.isArray(body.imageUrls)) {
     for (const url of body.imageUrls) {
       if (typeof url === "string" && url.trim()) {
@@ -136,6 +188,123 @@ function runQualityChecks(body: any): {
     }
   }
   return { passed: Object.keys(errors).length === 0, errors };
+}
+
+/**
+ * Saves the approval-queue items and audit row for a submission. Runs inside
+ * the submit transaction so the status change can't be saved without them.
+ */
+async function recordSubmission(
+  tx: Prisma.TransactionClient,
+  params: {
+    qcPassed: boolean;
+    offerId: string;
+    offerTitle: string;
+    merchantId: string;
+    merchantBusinessName: string;
+    replacesOfferId: string | null;
+    autoActivated: boolean;
+    replacedOfferId: string | null;
+  },
+) {
+  const {
+    qcPassed,
+    offerId,
+    offerTitle,
+    merchantId,
+    merchantBusinessName,
+    replacesOfferId,
+    autoActivated,
+    replacedOfferId,
+  } = params;
+
+  if (autoActivated) {
+    // Already LIVE, so close any approval request still open for this offer.
+    const staleItems = await tx.actionQueueItem.findMany({
+      where: { merchantId, type: "FIRST_OFFER_APPROVAL", status: "PENDING" },
+      select: { id: true, metadata: true },
+    });
+    const staleIds = staleItems
+      .filter((i) => (i.metadata as Record<string, unknown> | null)?.offerId === offerId)
+      .map((i) => i.id);
+    if (staleIds.length > 0) {
+      await tx.actionQueueItem.updateMany({
+        where: { id: { in: staleIds } },
+        data: { status: "SKIPPED", completedAt: new Date() },
+      });
+    }
+    await createAuditLog({
+      actorType: "merchant",
+      actorId: merchantId,
+      action: "EVERGREEN_OFFER_AUTO_ACTIVATED",
+      entityType: "MERCHANT_OFFER",
+      entityId: offerId,
+      metadata: { title: offerTitle, replacedOfferId },
+    }, tx);
+    return;
+  }
+
+  if (!qcPassed) return;
+
+  if (replacesOfferId) {
+    const currentLive = await tx.merchantOffer.findUnique({
+      where: { id: replacesOfferId },
+      select: { status: true },
+    });
+    if (currentLive?.status === "LIVE") {
+      await tx.offerReplacementRequest.create({
+        data: {
+          currentOfferId: replacesOfferId,
+          newOfferId: offerId,
+          status: "AWAITING_APPROVAL",
+        },
+      });
+      await tx.actionQueueItem.create({
+        data: {
+          type: "FIRST_OFFER_APPROVAL",
+          title: `Offer Approval: ${offerTitle}`,
+          description: `Merchant ${merchantBusinessName} submitted an offer for approval`,
+          referenceId: merchantId,
+          merchantId,
+          referenceType: "merchant",
+          status: "PENDING",
+          priority: 1,
+          metadata: { currentOfferId: replacesOfferId, newOfferId: offerId },
+        },
+      });
+    }
+  } else {
+    const existingItems = await tx.actionQueueItem.findMany({
+      where: { referenceId: merchantId, type: "FIRST_OFFER_APPROVAL", status: "PENDING" },
+    });
+    const hasExisting = existingItems.some(
+      (i) => (i.metadata as Record<string, unknown> | null)?.offerId === offerId,
+    );
+    if (!hasExisting) {
+      await tx.actionQueueItem.create({
+        data: {
+          type: "FIRST_OFFER_APPROVAL",
+          title: `Offer Approval: ${offerTitle}`,
+          description: `Merchant ${merchantBusinessName} submitted an offer for approval`,
+          referenceId: merchantId,
+          merchantId,
+          referenceType: "merchant",
+          status: "PENDING",
+          priority: 1,
+          metadata: { offerId },
+        },
+      });
+    }
+  }
+
+  await createAuditLog({
+    actorType: "merchant",
+    actorId: merchantId,
+    action: "OFFER_SUBMITTED_FOR_APPROVAL",
+    entityType: "MERCHANT_OFFER",
+    entityId: offerId,
+    metadata: { title: offerTitle, replacesOfferId: replacesOfferId ?? null },
+  }, tx);
 }
 
 /**
@@ -152,6 +321,10 @@ async function firePostSubmitSideEffects(params: {
   merchantId: string;
   merchantBusinessName: string;
   replacesOfferId: string | null;
+  autoActivated: boolean;
+  redemptionType: string | null;
+  replacedOfferId?: string | null;
+  replacedOfferTitle?: string | null;
 }) {
   const {
     qcPassed,
@@ -161,19 +334,43 @@ async function firePostSubmitSideEffects(params: {
     merchantId,
     merchantBusinessName,
     replacesOfferId,
+    autoActivated,
+    redemptionType,
+    replacedOfferId = null,
+    replacedOfferTitle = null,
   } = params;
 
   try {
+    // Evergreen auto-activation: already LIVE, so skip the approval queue.
+    if (autoActivated) {
+      if (redemptionType === "IN_STORE_QR") {
+        ensureOfferQRCode(finalOfferId).catch((err) =>
+          console.error("[SUBMIT OFFER] Evergreen QR generation failed:", err),
+        );
+      }
+      // The merchant notice was already sent (awaited) before the response.
+      // Stale queue items and the audit row were saved in the submit transaction.
+      await notifyEvergreenBroadcast({ offerId: finalOfferId, title: finalOfferTitle, merchantId });
+      return;
+    }
+
     if (!qcPassed) {
       const template =
         BUSINESS_NOTIFICATION_TEMPLATES.offerValidationFailed(finalOfferTitle);
       await publishBusinessNotification({
         ...template,
         recipients: [{ role: "merchant", id: merchantId }],
-        channels: channels("IN_APP"),
+        channels: channels("IN_APP", "EMAIL"),
         referenceType: "merchant_offer",
         referenceId: finalOfferId,
         metadata: { validationErrors: qcErrors },
+        // Spec M-06 Offer failed checks.
+        email: mail.m06OfferFailedChecks({
+          ...(await merchantEmailBase(merchantId)),
+          offerId: finalOfferId,
+          offerTitle: finalOfferTitle,
+          failedRule: Object.values(qcErrors).join(' ') || 'The offer did not pass our automatic checks.',
+        }),
       });
       return;
     }
@@ -189,78 +386,6 @@ async function firePostSubmitSideEffects(params: {
         metadata: { merchantId },
       });
     }
-
-    if (replacesOfferId) {
-      const currentLive = await prisma.merchantOffer.findUnique({
-        where: { id: replacesOfferId },
-      });
-
-      if (currentLive?.status === "LIVE") {
-        await prisma.offerReplacementRequest.create({
-          data: {
-            currentOfferId: replacesOfferId,
-            newOfferId: finalOfferId,
-            status: "AWAITING_APPROVAL",
-          },
-        });
-
-        await prisma.actionQueueItem.create({
-          data: {
-            type: "FIRST_OFFER_APPROVAL",
-            title: `Offer Approval: ${finalOfferTitle}`,
-            description: `Merchant ${merchantBusinessName} submitted an offer for approval`,
-            referenceId: merchantId,
-            merchantId,
-            referenceType: "merchant",
-            status: "PENDING",
-            priority: 1,
-            metadata: {
-              currentOfferId: replacesOfferId,
-              newOfferId: finalOfferId,
-            },
-          },
-        });
-      }
-    } else {
-      const existingItems = await prisma.actionQueueItem.findMany({
-        where: {
-          referenceId: merchantId,
-          type: "FIRST_OFFER_APPROVAL",
-          status: "PENDING",
-        },
-      });
-      const hasExisting = existingItems.some((i) => {
-        const meta = i.metadata as Record<string, unknown> | null;
-        return meta?.offerId === finalOfferId;
-      });
-      if (!hasExisting) {
-        await prisma.actionQueueItem.create({
-          data: {
-            type: "FIRST_OFFER_APPROVAL",
-            title: `Offer Approval: ${finalOfferTitle}`,
-            description: `Merchant ${merchantBusinessName} submitted an offer for approval`,
-            referenceId: merchantId,
-            merchantId,
-            referenceType: "merchant",
-            status: "PENDING",
-            priority: 1,
-            metadata: { offerId: finalOfferId },
-          },
-        });
-      }
-    }
-
-    await createAuditLog({
-      actorType: "merchant",
-      actorId: merchantId,
-      action: "OFFER_SUBMITTED_FOR_APPROVAL",
-      entityType: "MERCHANT_OFFER",
-      entityId: finalOfferId,
-      metadata: {
-        title: finalOfferTitle,
-        replacesOfferId: replacesOfferId ?? null,
-      },
-    });
   } catch (err) {
     // Never let a notification/audit failure surface to the client —
     // the offer record itself already saved and committed successfully.
@@ -335,14 +460,23 @@ export async function POST(
 
     // Offer category always mirrors the owning merchant's category; any client value is ignored.
     const categoryId = (merchant ?? offer.merchant).categoryId;
-    if (!categoryId) {
+    const assignedCategory = categoryId
+      ? await prisma.category.findFirst({
+          where: { id: categoryId, ...selectableCategoryWhere },
+          select: { id: true },
+        })
+      : null
+    if (!assignedCategory) {
       return NextResponse.json(
-        { success: false, error: { code: "MISSING_CATEGORY", message: "Your business category is not set. Please contact support." } },
+        { success: false, error: { code: "MISSING_CATEGORY", message: "Your business category must be assigned from the active platform categories before submitting an offer." } },
         { status: 400 },
       );
     }
 
     const body = await request.json();
+    if (typeof body?.redemptionCode === "string") body.redemptionCode = body.redemptionCode.trim().toUpperCase(); // ME-15
+    const categoryLock = categoryLockError(body.categoryId, categoryId);
+    if (categoryLock) return categoryLock;
     console.log("[SUBMIT OFFER] Body received:", Object.keys(body));
 
     const repeatAfterHours = parseRepeatAfterHoursInput(body.repeatAfterHours);
@@ -353,8 +487,75 @@ export async function POST(
       );
     }
 
+    // Channel (In-store / Online / Both) + branches; the channel decides redemptionType.
+    const branchSelection = parseBranchSelection(body);
+    if (!branchSelection.ok) {
+      return NextResponse.json(
+        { success: false, error: { code: "VALIDATION", message: branchSelection.error } },
+        { status: 400 },
+      );
+    }
+    if (branchSelection.value) {
+      body.redemptionType = channelRedemptionType(branchSelection.value.channel);
+      const branchError = await validateBranchSelection(offer.merchantId, branchSelection.value, {
+        forSubmit: true,
+      });
+      if (branchError) {
+        return NextResponse.json(
+          { success: false, error: { code: "VALIDATION", message: branchError, field: "branches" } },
+          { status: 400 },
+        );
+      }
+    }
+
+    // In-store and Both need an active In-store branch; Online needs no branch.
+    const submitChannel =
+      branchSelection.value?.channel ??
+      branchSelectionFromConfig(offer.redemption?.redemptionType, offer.redemption?.configuration).channel;
+    const missingBranches = await requiredBranchesError(offer.merchantId, submitChannel);
+    if (missingBranches) {
+      return NextResponse.json(
+        { success: false, error: { code: MISSING_BRANCHES_CODE, message: missingBranches, field: "channel" } },
+        { status: 400 },
+      );
+    }
+
     const pricingConfig =
       (offer.pricing?.configuration as Record<string, unknown>) ?? {};
+
+    // Hard business rule for flat offers (submission requires both fields).
+    if (isFlatOfferType(body.offerType ?? offer.offerType)) {
+      const pick = (v: unknown, fallback: unknown) =>
+        v === undefined || v === null || v === "" ? fallback : v;
+      const flatError = firstFlatDiscountError(
+        validateFlatDiscount(
+          {
+            discountValue: pick(body.discountValue, pricingConfig.amount),
+            minimumSpend: pick(body.minimumSpend, pricingConfig.minimumSpend),
+          },
+          { requireAll: true },
+        ),
+      );
+      if (flatError) return badRequest(flatError);
+    }
+    if (isPercentOfferType(body.offerType ?? offer.offerType)) {
+      const pick = (v: unknown, fallback: unknown) =>
+        v === undefined || v === null || v === "" ? fallback : v;
+      const pctError = firstPercentDiscountError(
+        validatePercentDiscount(
+          {
+            discountPercent: pick(body.discountPercent, pricingConfig.percent),
+            minimumSpend: pick(body.minimumSpend, pricingConfig.minimumSpend),
+            discountMax: pick(body.discountMax, pricingConfig.maximumDiscount),
+          },
+          { requireAll: true },
+        ),
+      );
+      if (pctError) return badRequest(pctError);
+    }
+    const effectiveForeverValue =
+      Boolean(body.isForever ?? offer.isForever) ||
+      isEvergreenRange(body.startDate ?? offer.startDate, body.endDate ?? offer.endDate);
 
     const qcResult = runQualityChecks({
       ...offer,
@@ -378,15 +579,104 @@ export async function POST(
     });
     console.log("[SUBMIT OFFER] qcResult.passed:", qcResult.passed);
 
-    const targetStatus = qcResult.passed
-      ? "AWAITING_APPROVAL"
-      : "VALIDATION_FAILED";
+    // Promo codes must be unique across live offers.
+    const submittedCode = String(
+      body.redemptionCode ??
+        (offer.redemption?.configuration as { code?: unknown } | null)?.code ??
+        "",
+    ).trim();
+    if (
+      (body.redemptionType ?? offer.redemption?.redemptionType) === "ONLINE_CODE" &&
+      submittedCode &&
+      (await isPromoCodeTakenByLiveOffer(submittedCode, id))
+    ) {
+      return badRequest(PROMO_CODE_TAKEN_MESSAGE, "redemptionCode");
+    }
+
+    // Evergreen (non-replacement) submissions go LIVE without admin approval;
+    // Flash / Regular / replacements keep the existing approval workflow.
+    const autoActivate = shouldAutoActivateEvergreen({
+      qcPassed: qcResult.passed,
+      isReplacement: !!offer.replacesOfferId,
+      offer: {
+        isForever: effectiveForeverValue,
+        isFlash: body.isFlash ?? offer.isFlash,
+        startDate: body.startDate ?? offer.startDate,
+        endDate: body.endDate ?? offer.endDate,
+      },
+    });
+    const targetStatus = !qcResult.passed
+      ? "VALIDATION_FAILED"
+      : autoActivate
+        ? "LIVE"
+        : "AWAITING_APPROVAL";
     console.log("[SUBMIT OFFER] targetStatus:", targetStatus);
+
+    const liveOffers = await prisma.merchantOffer.findMany({
+      where: {
+        merchantId: offer.merchant.id,
+        status: "LIVE",
+        AND: [notEndedBy(new Date())],
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        title: true,
+        startDate: true,
+        endDate: true,
+        isFlash: true,
+        isForever: true,
+        replacesOfferId: true,
+      },
+    });
+
+    // One LIVE Evergreen per account: submitting another Evergreen while one
+    // is LIVE needs explicit confirmation (popup); once confirmed, the current
+    // one becomes inactive and this one goes LIVE.
+    const upcomingIsEvergreen = isEvergreenOffer({
+      isForever: effectiveForeverValue,
+      isFlash: body.isFlash ?? offer.isFlash,
+      startDate: body.startDate ?? offer.startDate,
+      endDate: body.endDate ?? offer.endDate,
+    });
+    // Multiple branch-scoped Evergreens may be submitted concurrently. Any
+    // overlap is resolved atomically by the approval transaction.
+    const currentEvergreen = null;
+
+    const evergreenError = validateMerchantForeverOfferPolicy({
+      liveOffers,
+      upcomingOffer: {
+        id: offer.id,
+        startDate: body.startDate ?? offer.startDate,
+        endDate: body.endDate ?? offer.endDate,
+        isForever: effectiveForeverValue,
+        isFlash: body.isFlash ?? offer.isFlash,
+      },
+      isReplacement: !!offer.replacesOfferId,
+      replacementTargetId: offer.replacesOfferId ?? null,
+    });
+
+    if (qcResult.passed && evergreenError) {
+      return badRequest(evergreenError);
+    }
+
 
     // ── Step 1: persist the record. Nothing here is optional — if this
     // fails, the client correctly gets an error.
+    let replacedEvergreen: { replacedOfferId: string | null; replacedOfferTitle: string | null } = {
+      replacedOfferId: null,
+      replacedOfferTitle: null,
+    };
     const offerId = await prisma.$transaction(
       async (tx) => {
+        if (autoActivate) {
+          // Lock merchant row + re-check so concurrent submits can't create
+          // two LIVE Evergreen offers. With confirmation, the current LIVE
+          // Evergreen is set REPLACED in the same transaction.
+          replacedEvergreen = await assertEvergreenActivationAllowed(tx, offer.merchant.id, id, {
+            confirmReplace: !!body.confirmReplaceEvergreen,
+          });
+        }
         if (
           body.shortDescription !== undefined ||
           body.description !== undefined ||
@@ -503,11 +793,14 @@ export async function POST(
           body.bookingUrl !== undefined ||
           body.maxRedemptions !== undefined ||
           body.daysOfWeek !== undefined ||
-          repeatAfterHours.value !== undefined
+          repeatAfterHours.value !== undefined ||
+          branchSelection.value !== undefined
         ) {
           const config =
             (offer.redemption?.configuration as Record<string, unknown>) ?? {};
           let newRedemptionConfig: Record<string, unknown> = { ...config };
+          if (branchSelection.value)
+            newRedemptionConfig = withBranchSelection(newRedemptionConfig, branchSelection.value);
           if (repeatAfterHours.value !== undefined)
             newRedemptionConfig = withRepeatAfterHours(
               newRedemptionConfig,
@@ -519,12 +812,18 @@ export async function POST(
             newRedemptionConfig.instructions = body.redemptionInstructions;
           if (body.bookingUrl !== undefined)
             newRedemptionConfig.bookingUrl = body.bookingUrl;
+          newRedemptionConfig = withChannelDetails(newRedemptionConfig);
+          const redemptionTypes = branchSelection.value
+            ? channelRedemptionTypes(branchSelection.value.channel)
+            : undefined;
 
           await tx.offerRedemption.upsert({
             where: { offerId: id },
             create: {
               offerId: id,
               redemptionType: body.redemptionType ?? null,
+              redemptionTypes:
+                redemptionTypes ?? (body.redemptionType ? [body.redemptionType] : []),
               configuration:
                 Object.keys(newRedemptionConfig).length > 0
                   ? (newRedemptionConfig as any)
@@ -537,6 +836,7 @@ export async function POST(
               ...(body.redemptionType !== undefined && {
                 redemptionType: body.redemptionType,
               }),
+              ...(redemptionTypes && { redemptionTypes }),
               ...(Object.keys(newRedemptionConfig).length > 0 && {
                 configuration: newRedemptionConfig as any,
               }),
@@ -581,8 +881,13 @@ export async function POST(
           merchantOfferUpdatable.startDate = new Date(body.startDate);
         if (body.endDate)
           merchantOfferUpdatable.endDate = new Date(body.endDate);
+        else if (body.endDate === null && (body.isForever ?? offer.isForever))
+          merchantOfferUpdatable.endDate = null;
         if (body.isFlash !== undefined)
           merchantOfferUpdatable.isFlash = !!body.isFlash;
+        if (body.isForever !== undefined || body.startDate !== undefined || body.endDate !== undefined) {
+          merchantOfferUpdatable.isForever = effectiveForeverValue;
+        }
         merchantOfferUpdatable.categoryId = categoryId;
         if (body.offerType !== undefined)
           merchantOfferUpdatable.offerType = body.offerType;
@@ -608,12 +913,28 @@ export async function POST(
 
         const statusUpdate = await tx.merchantOffer.updateMany({
           where: { id, status: { in: SUBMITTABLE_STATUSES } },
-          data: { status: targetStatus, submittedAt: new Date() },
+          data: {
+            status: targetStatus,
+            submittedAt: new Date(),
+            ...(autoActivate ? { liveAt: new Date() } : {}),
+          },
         });
 
         if (statusUpdate.count === 0) {
           throw new Error("CONCURRENT_SUBMIT");
         }
+
+        await recordSubmission(tx, {
+          qcPassed: qcResult.passed,
+          offerId: id,
+          offerTitle: (merchantOfferUpdatable.title as string | undefined) ?? offer.title,
+          merchantId: offer.merchantId,
+          merchantBusinessName:
+            offer.merchant?.businessName ?? merchant?.businessName ?? "Unknown",
+          replacesOfferId: offer.replacesOfferId,
+          autoActivated: autoActivate,
+          replacedOfferId: replacedEvergreen.replacedOfferId,
+        });
 
         return id;
       },
@@ -635,17 +956,32 @@ export async function POST(
 
     // ── Step 3: build the response NOW. Everything below this point is
     // side-effect work the client doesn't need to wait on.
+    // Evergreen go-live: the merchant notice (and first-time email) is awaited
+    // so a failed email can be reported back as `emailWarnings`.
+    const emailWarnings = autoActivate
+      ? collectEmailWarnings(await notifyEvergreenMerchant({
+          offerId: finalOffer.id,
+          title: finalOffer.title,
+          merchantId: offer.merchantId,
+          replacedOfferId: replacedEvergreen.replacedOfferId,
+          replacedOfferTitle: replacedEvergreen.replacedOfferTitle,
+        }))
+      : [];
+
     const response = NextResponse.json({
       success: true,
       data: finalOffer,
       qualityCheck: qcResult.passed ? "PASSED" : "FAILED",
       validationErrors: qcResult.errors,
+      autoActivated: autoActivate,
+      ...(autoActivate ? { message: EVERGREEN_LIVE_MESSAGE } : {}),
+      emailWarnings,
     });
 
     // ── Step 4: fire notifications + audit log WITHOUT awaiting.
     // Intentionally not `await`ed — errors are caught internally and never
     // affect the response already built above.
-    void firePostSubmitSideEffects({
+    after(() => firePostSubmitSideEffects({
       qcPassed: qcResult.passed,
       qcErrors: qcResult.errors,
       finalOfferId: finalOffer.id,
@@ -654,10 +990,24 @@ export async function POST(
       merchantBusinessName:
         offer.merchant?.businessName ?? merchant?.businessName ?? "Unknown",
       replacesOfferId: offer.replacesOfferId,
-    });
+      autoActivated: autoActivate,
+      redemptionType:
+        body.redemptionType ?? offer.redemption?.redemptionType ?? null,
+      replacedOfferId: replacedEvergreen.replacedOfferId,
+      replacedOfferTitle: replacedEvergreen.replacedOfferTitle,
+    }));
 
     return response;
   } catch (error) {
+    if (error instanceof EvergreenActivationError) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: { code: error.code, message: error.message, currentOffer: error.currentOffer },
+        },
+        { status: 409 },
+      );
+    }
     if (error instanceof Error && error.message === "CONCURRENT_SUBMIT") {
       return conflict(
         "This offer is already being submitted. Please refresh and try again.",

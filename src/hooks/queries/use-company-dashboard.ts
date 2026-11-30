@@ -7,12 +7,11 @@ export interface CompanyDashboard {
   activeThisMonth: number
   activationRate: number
   redemptionsThisMonth: number
-  totalSavings: number
   nextBillingDate: string | null
   estimatedRenewalAmount: number
   plan: string
   billingStatus: string
-  alerts: { type: string; message: string; severity: 'info' | 'warning' | 'error' }[]
+  alerts: { type: string; title?: string; message: string; severity: 'info' | 'warning' | 'error' }[]
 }
 
 export const companyDashboardKeys = {

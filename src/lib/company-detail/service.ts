@@ -11,11 +11,12 @@ import {
   toAdminSummary,
 } from '@/lib/company-contact'
 import { buildPreview, parseCsvBody, validateRows } from '@/lib/company-activation/employee-csv'
-import { buildAuditData, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
+import { buildAuditDataWithContext, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { validateUserEmail } from '@/services/user-validation.service'
-import { sendCompanyAdminInvitation } from '@/services/company-admin-invitation.service'
+import { getLatestInviteStatuses, sendCompanyAdminInvitation } from '@/services/company-admin-invitation.service'
 import { inviteAuthUser, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
 import { emailService } from '@/lib/email/email'
+import { renderTemplate } from '@/emails/renderer'
 
 /**
  * Company Detail operations shared by the Super Admin routes
@@ -60,7 +61,7 @@ export async function getCompanyDetail(companyId: string, scope: CompanyDetailSc
       _count: { select: { employees: true, redemptions: true, csvUploads: true } },
       companyAdmins: {
         orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-        include: { account: { select: { email: true, status: true } } },
+        include: { account: { select: { email: true, status: true, lastLoginAt: true } } },
       },
     },
   })
@@ -85,17 +86,30 @@ export async function getCompanyDetail(companyId: string, scope: CompanyDetailSc
     : []
   const accountIdsWithEmployee = new Set(employeeAccounts.map((e) => e.accountId))
   const accountIdByAdminId = new Map(company.companyAdmins.map((a) => [a.id, a.accountId]))
+  const inviteStatuses = await getLatestInviteStatuses(company.companyAdmins.map((a) => a.id))
 
-  const admins = summarizeAdmins(company.companyAdmins).map((a) => {
+  // Sign-in stamps lastLoginAt on the Account (sync-admin), not on the
+  // CompanyAdmin row, so take the later of the two; otherwise the Company
+  // page shows "Last login: Never" right after the admin signs in.
+  const adminsWithLogin = company.companyAdmins.map((a) => {
+    const own = a.lastLoginAt?.getTime() ?? 0
+    const acct = a.account?.lastLoginAt?.getTime() ?? 0
+    return acct > own ? { ...a, lastLoginAt: a.account!.lastLoginAt } : a
+  })
+
+  const admins = summarizeAdmins(adminsWithLogin).map((a) => {
     const accountId = accountIdByAdminId.get(a.id)
+    const invite = inviteStatuses.get(a.id)
     return {
       ...a,
       email: a.email || emailByAdminId.get(a.id) || '',
       hasEmployeeRecord: !!accountId && accountIdsWithEmployee.has(accountId),
+      inviteStatus: invite?.status ?? null,
+      inviteStatusAt: invite?.at ?? null,
     }
   })
 
-  const derived = derivePrimaryAdmin(company.companyAdmins)
+  const derived = derivePrimaryAdmin(adminsWithLogin)
   const primaryAdmin = derived
     ? { ...derived, email: derived.email || emailByAdminId.get(derived.id) || '' }
     : null
@@ -205,7 +219,7 @@ export async function createCompanyAdmin(user: User, companyId: string, body: Ad
       })
 
       await tx.auditLog.create({
-        data: buildAuditData(
+        data: await buildAuditDataWithContext(
           fromCurrentUser(user, 'COMPANY_ADMIN_CREATED', 'company_admin', admin.id, {
             metadata: { companyId, email, role, status },
           }),
@@ -226,22 +240,31 @@ export async function createCompanyAdmin(user: User, companyId: string, body: Ad
       return { admin: refreshed, email: refreshedAcct?.email ?? '' }
     })
 
-    await sendCompanyAdminInvitation({
-      email,
-      firstName,
-      lastName,
-      companyName: company.name ?? '',
-      companyId,
-      actorType: user.userType,
-      actorId: user.profileId,
-    })
+    const invite = result.admin
+      ? await sendCompanyAdminInvitation({
+          adminId: result.admin.id,
+          email,
+          firstName,
+          lastName,
+          companyName: company.name ?? '',
+          companyId,
+          actorType: user.userType,
+          actorId: user.profileId,
+        })
+      : { success: false }
 
     return NextResponse.json(
       {
         success: true,
-        data: { admin: result.admin ? toAdminSummary(result.admin, result.email) : null },
-        message:
-          'Company admin created successfully. A welcome email has been sent to the provided email address.',
+        data: {
+          admin: result.admin
+            ? { ...toAdminSummary(result.admin, result.email), inviteStatus: invite.success ? 'SENT' : 'FAILED' }
+            : null,
+          emailSent: invite.success,
+        },
+        message: invite.success
+          ? 'Company admin created successfully. A welcome email has been sent to the provided email address.'
+          : 'Company admin created, but the welcome email could not be sent. Use "Resend invite" to try again.',
       },
       { status: 201 },
     )
@@ -390,7 +413,7 @@ export async function updateCompanyAdmin(
       if (wantsPrimary && !existing.isPrimary) changes.isPrimary = true
 
       await tx.auditLog.create({
-        data: buildAuditData(fromCurrentUser(user, 'COMPANY_ADMIN_UPDATED', 'company_admin', adminId, {
+        data: await buildAuditDataWithContext(fromCurrentUser(user, 'COMPANY_ADMIN_UPDATED', 'company_admin', adminId, {
           metadata: { companyId, changes },
         })) as any,
       })
@@ -398,8 +421,10 @@ export async function updateCompanyAdmin(
       return { admin: refreshed, email: refreshedAcct?.email ?? '' }
     })
 
+    let emailSent: boolean | undefined
     if (nextEmail && nextEmail !== currentEmail) {
-      await sendCompanyAdminInvitation({
+      const invite = await sendCompanyAdminInvitation({
+        adminId,
         email: nextEmail,
         firstName: existing.firstName,
         lastName: existing.lastName,
@@ -408,12 +433,17 @@ export async function updateCompanyAdmin(
         actorType: user.userType,
         actorId: user.profileId,
       })
+      emailSent = invite.success
     }
 
     return NextResponse.json({
       success: true,
       data: result && result.admin ? toAdminSummary(result.admin, result.email) : null,
-      message: 'Admin updated successfully',
+      emailSent,
+      message:
+        emailSent === false
+          ? 'Admin updated, but the invitation email to the new address could not be sent. Use "Resend invite" to try again.'
+          : 'Admin updated successfully',
     })
   } catch (error) {
     if (error instanceof PrimaryAdminGuardError) return apiError(409, error.code, error.message)
@@ -421,6 +451,58 @@ export async function updateCompanyAdmin(
       return apiError(409, 'CONFLICT', 'A company admin with this email already exists')
     }
     console.error('Company admin update error:', error)
+    return apiError(500, 'INTERNAL', 'Internal server error')
+  }
+}
+
+const RESEND_INVITE_COOLDOWN_MS = 60 * 1000
+
+/**
+ * Re-send the welcome / sign-up email to a company admin who has not signed
+ * in yet. Used after a failed send, or when the admin lost the email.
+ */
+export async function resendCompanyAdminInvite(user: User, companyId: string, adminId: string) {
+  try {
+    const admin = await prisma.companyAdmin.findUnique({
+      where: { id: adminId },
+      include: {
+        account: { select: { email: true } },
+        company: { select: { name: true, deletedAt: true } },
+      },
+    })
+    if (!admin || admin.companyId !== companyId || admin.company.deletedAt) {
+      return apiError(404, 'NOT_FOUND', 'Company admin not found in this company')
+    }
+    if (admin.lastLoginAt) {
+      return apiError(409, 'ALREADY_SIGNED_IN', 'This admin has already signed in; no invitation is needed')
+    }
+    if (!admin.isActive) {
+      return apiError(409, 'INACTIVE', 'Reactivate this admin before resending the invitation')
+    }
+    const email = admin.account?.email
+    if (!email) return apiError(409, 'NO_EMAIL', 'This admin has no email address on file')
+
+    const last = (await getLatestInviteStatuses([adminId])).get(adminId)
+    if (last?.status === 'SENT' && Date.now() - last.at.getTime() < RESEND_INVITE_COOLDOWN_MS) {
+      return apiError(429, 'RESEND_COOLDOWN', 'An invitation was just sent. Please wait a minute before resending.')
+    }
+
+    const invite = await sendCompanyAdminInvitation({
+      adminId,
+      email,
+      firstName: admin.firstName,
+      lastName: admin.lastName,
+      companyName: admin.company.name ?? '',
+      companyId,
+      actorType: user.userType,
+      actorId: user.profileId,
+    })
+    if (!invite.success) {
+      return apiError(502, 'EMAIL_FAILED', 'The invitation email could not be sent. Please try again later.')
+    }
+    return NextResponse.json({ success: true, message: `Invitation sent to ${email}` })
+  } catch (error) {
+    console.error('Resend company admin invite error:', error)
     return apiError(500, 'INTERNAL', 'Internal server error')
   }
 }
@@ -461,8 +543,9 @@ export interface ConfirmCsvBody {
 
 export async function confirmEmployeeCsv(user: User, companyId: string, body: ConfirmCsvBody) {
   try {
-    const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true, deletedAt: true } })
+    const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true, deletedAt: true, status: true } })
     if (!company || company.deletedAt) return apiError(404, 'NOT_FOUND', 'Company not found')
+    if (company.status !== 'ACTIVE') return apiError(400, 'COMPANY_INACTIVE', 'Company is not active')
 
     const { csv, bodyHash } = body
     if (!csv) return apiError(400, 'VALIDATION', 'csv body is required')
@@ -537,7 +620,9 @@ export async function confirmEmployeeCsv(user: User, companyId: string, body: Co
     const imported = results.filter((r) => r.status === 'CREATED').length
     const failed = results.length - imported
 
-    const uploadJob = await prisma.cSVUploadJob.create({
+    // Upload record, rejected rows and the import audit commit together.
+    const uploadJob = await prisma.$transaction(async (tx) => {
+    const job = await tx.cSVUploadJob.create({
       data: {
         companyId,
         adminId: user.id,
@@ -555,14 +640,16 @@ export async function confirmEmployeeCsv(user: User, companyId: string, body: Co
     })
 
     for (const r of preview.invalidRows) {
-      await prisma.cSVRejectedRow.create({
-        data: { csvUploadId: uploadJob.id, rowNumber: r.rowNumber, reason: r.reason, rowData: r.raw as any },
+      await tx.cSVRejectedRow.create({
+        data: { csvUploadId: job.id, rowNumber: r.rowNumber, reason: r.reason, rowData: r.raw as any },
       })
     }
 
     await createAuditLog(fromCurrentUser(user, 'EMPLOYEE_CSV_IMPORTED', 'company', companyId, {
       metadata: { total: preview.totalRows, imported, rejected: preview.invalidCount, failed },
-    }))
+    }), tx)
+    return job
+    })
 
     return NextResponse.json({
       success: true,
@@ -717,16 +804,33 @@ export async function promoteEmployeeToCompanyAdmin(params: PromoteEmployeeParam
             },
           })
 
-      // 3. Deactivate the employee row (keep deletedAt null so history stays).
-      await tx.employee.update({
-        where: { id: employee.id },
-        data: { status: 'INACTIVE' },
-      })
+      // 3. Keep the employee row ACTIVE so the same login can still use the
+      //    employee mobile app (see getAuthenticatedMobileEmployee).
+      if (employee.status !== 'ACTIVE') {
+        await tx.employee.update({
+          where: { id: employee.id },
+          data: { status: 'ACTIVE' },
+        })
+      }
 
       // 4. Auto-assign primary if this company has no active primary yet.
       await ensurePrimaryAdmin(employee.companyId, tx)
 
       const refreshed = await tx.companyAdmin.findUnique({ where: { id: created.id } })
+
+      // Evidence commits with the promotion itself.
+      await createAuditLog(
+        fromCurrentUser(actor, 'EMPLOYEE_PROMOTED_TO_COMPANY_ADMIN', 'company_admin', created.id, {
+          metadata: {
+            companyId: employee.companyId,
+            employeeId: employee.id,
+            companyAdminId: created.id,
+            source: 'promotion',
+            reactivatedExistingAdmin: !!existingAdmin,
+          },
+        }),
+        tx,
+      )
 
       return {
         admin: refreshed ?? created,
@@ -741,34 +845,9 @@ export async function promoteEmployeeToCompanyAdmin(params: PromoteEmployeeParam
       }
     })
 
-    // After commit: the person no longer uses the mobile app — drop any
-    // employee push tokens so they stop receiving employee notifications.
-    // DeviceToken.role uses the lowercase 'employee' value (see device-token.service).
-    // The promotion is committed at this point, so these side effects are
+    // The promotion is committed at this point, so side effects are
     // best-effort: a failure must not turn a successful promotion into a 500.
-    try {
-      await prisma.deviceToken.deleteMany({
-        where: { userId: result.accountId, role: 'employee' },
-      })
-    } catch (error) {
-      console.error('Promotion device token cleanup failed:', error)
-    }
-
-    try {
-      await createAuditLog(
-        fromCurrentUser(actor, 'EMPLOYEE_PROMOTED_TO_COMPANY_ADMIN', 'company_admin', result.admin.id, {
-          metadata: {
-            companyId: result.companyId,
-            employeeId: result.employeeId,
-            companyAdminId: result.admin.id,
-            source: 'promotion',
-            reactivatedExistingAdmin: result.reactivated,
-          },
-        }),
-      )
-    } catch (error) {
-      console.error('Promotion audit log failed:', error)
-    }
+    // Employee push tokens are kept — the person still uses the mobile app.
 
     await sendPromotionEmail({
       to: result.email,
@@ -875,6 +954,18 @@ export async function revertCompanyAdminToEmployee(params: RevertAdminParams) {
       }
       await ensurePrimaryAdmin(companyId, tx)
 
+      await createAuditLog(
+        fromCurrentUser(actor, 'COMPANY_ADMIN_REVERTED_TO_EMPLOYEE', 'company_admin', admin.id, {
+          metadata: {
+            companyId,
+            employeeId: employee.id,
+            companyAdminId: admin.id,
+            source: 'revert',
+          },
+        }),
+        tx,
+      )
+
       return {
         adminId: admin.id,
         employeeId: employee.id,
@@ -882,21 +973,6 @@ export async function revertCompanyAdminToEmployee(params: RevertAdminParams) {
         lastName: employee.lastName,
       }
     })
-
-    try {
-      await createAuditLog(
-        fromCurrentUser(actor, 'COMPANY_ADMIN_REVERTED_TO_EMPLOYEE', 'company_admin', result.adminId, {
-          metadata: {
-            companyId,
-            employeeId: result.employeeId,
-            companyAdminId: result.adminId,
-            source: 'revert',
-          },
-        }),
-      )
-    } catch (error) {
-      console.error('Revert audit log failed:', error)
-    }
 
     return NextResponse.json({
       success: true,
@@ -932,17 +1008,17 @@ async function sendPromotionEmail(params: {
   const firstName = escapeHtml(params.firstName)
   const companyName = escapeHtml(params.companyName)
   try {
+    const bodyHtml = `
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Hi ${firstName},</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">You now have administrator access for <strong>${companyName}</strong>.</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" style="margin: 24px 0;"><tr><td><a href="${loginUrl}" style="display: inline-block; background-color: #61549A; color: #ffffff; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 6px;">Sign in</a></td></tr></table>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; margin: 16px 0;">Use your existing password. Your access to the mobile app as an employee has been deactivated; your savings history is kept.</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 24px 0 0 0;">Best regards,<br/><strong>The Perks &amp; More Team</strong></p>
+    `
     await emailService.sendEmail({
       to: params.to,
       subject: `You are now a Company Admin for ${params.companyName}`,
-      html: `<div style="font-family: Arial, sans-serif; line-height: 1.6;">
-        <h2>You are now a Company Admin</h2>
-        <p>Hi ${firstName},</p>
-        <p>You now have administrator access for <strong>${companyName}</strong>.</p>
-        <p>Sign in at <a href="${loginUrl}">${loginUrl}</a> using your existing password.</p>
-        <p>Note: your access to the mobile app as an employee has been deactivated. Your savings history is kept.</p>
-        <p>Best Regards,<br/>The Perks &amp; More Team</p>
-      </div>`,
+      html: renderTemplate('You are now a Company Admin', bodyHtml),
     })
   } catch (error) {
     console.error('Promotion notification email failed:', error)

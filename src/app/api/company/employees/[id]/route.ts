@@ -6,6 +6,7 @@ import { companyEmployeeUpdateSchema } from "@/schemas";
 import { validateUserEmail } from "@/services/user-validation.service";
 import { createAuditLog, fromCurrentUser } from "@/services/audit-log.service";
 import { emailService } from "@/lib/email/email";
+import { escapeHtmlContent, renderTemplate } from "@/emails/renderer";
 import { deleteImage } from "@/lib/upload/image";
 import {
   isPromotedAccount,
@@ -351,7 +352,16 @@ async function updateEmployeeEmail(
       email: accountResult.email,
     });
 
-    // 2. Get updated employee with account info
+    // 2. Audit row, saved with the email change
+    await createEmailAuditLog(
+      user,
+      id,
+      existingEmployee.account?.email ?? null,
+      nextEmail,
+      tx,
+    );
+
+    // 3. Get updated employee with account info
     const updatedEmployee = await tx.employee.findUnique({
       where: { id },
       include: {
@@ -375,26 +385,23 @@ async function createEmailAuditLog(
   id: string,
   currentEmail: string | null,
   nextEmail: string,
+  client?: Parameters<typeof createAuditLog>[1],
 ) {
   console.log("[PATCH] Creating audit log for email change...");
 
-  try {
-    await createAuditLog(
-      fromCurrentUser(user, "EMPLOYEE_EMAIL_UPDATED", "employee", id, {
-        metadata: {
-          action: "EMAIL_CHANGED",
-          oldEmail: currentEmail,
-          newEmail: nextEmail,
-          changedBy: user.id,
-          changedByEmail: user.email,
-        },
-      }),
-    );
-    console.log("[PATCH] ✅ Audit log created");
-  } catch (auditError) {
-    console.log("[PATCH] ⚠️ Audit log creation failed:", auditError);
-    // Don't fail the request if audit log fails
-  }
+  await createAuditLog(
+    fromCurrentUser(user, "EMPLOYEE_EMAIL_UPDATED", "employee", id, {
+      metadata: {
+        action: "EMAIL_CHANGED",
+        oldEmail: currentEmail,
+        newEmail: nextEmail,
+        changedBy: user.id,
+        changedByEmail: user.email,
+      },
+    }),
+    client,
+  );
+  console.log("[PATCH] ✅ Audit log created");
 }
 
 /**
@@ -408,18 +415,17 @@ async function sendEmailChangeNotification(
   console.log("[PATCH] Sending email notification for email change...");
 
   try {
+    const bodyHtml = `
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Hi ${escapeHtmlContent(employeeName)},</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Your email address for ${escapeHtmlContent(companyName)} has been changed to:</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" style="width: 100%; margin: 16px 0 24px 0;"><tr><td style="color: #61549A; font-family: monospace; font-size: 16px; font-weight: 700; padding: 16px; background-color: #F7F7F8; border-radius: 6px;">${escapeHtmlContent(nextEmail)}</td></tr></table>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; margin: 16px 0;">If you did not request this change, contact your company administrator immediately.</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 24px 0 0 0;">Best regards,<br/><strong>The Perks &amp; More Team</strong></p>
+    `
     await emailService.sendEmail({
       to: nextEmail,
       subject: `Your email has been updated for ${companyName}`,
-      html: `<div style="font-family: Arial, sans-serif; line-height: 1.6;">
-                <h2>Email Address Updated</h2>
-                <p>Hi ${employeeName},</p>
-                <p>Your email address for ${companyName} has been changed to:</p>
-                <p><strong>${nextEmail}</strong></p>
-                <p>If you did not request this change, please contact your company administrator immediately.</p>
-                <br />
-                <p>Best Regards,<br />${companyName} Team</p>
-              </div>`,
+      html: renderTemplate('Email Address Updated', bodyHtml),
     });
     console.log("[PATCH] ✅ Email notification sent to:", nextEmail);
   } catch (emailError) {
@@ -439,17 +445,16 @@ async function sendOldEmailNotification(
   console.log("[PATCH] Sending notification to old email...");
 
   try {
+    const bodyHtml = `
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Hi ${escapeHtmlContent(employeeName)},</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Your email address for ${escapeHtmlContent(companyName)} has been changed.</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; margin: 16px 0;">If you did not request this change, contact your company administrator immediately.</p>
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 24px 0 0 0;">Best regards,<br/><strong>The Perks &amp; More Team</strong></p>
+    `
     await emailService.sendEmail({
       to: oldEmail,
       subject: `Your email was changed for ${companyName}`,
-      html: `<div style="font-family: Arial, sans-serif; line-height: 1.6;">
-                <h2>Email Address Changed</h2>
-                <p>Hi ${employeeName},</p>
-                <p>Your email address for ${companyName} has been changed.</p>
-                <p>If you did not request this change, please contact your company administrator immediately.</p>
-                <br />
-                <p>Best Regards,<br />${companyName} Team</p>
-              </div>`,
+      html: renderTemplate('Email Address Changed', bodyHtml),
     });
     console.log("[PATCH] ✅ Notification sent to old email:", oldEmail);
   } catch (emailError) {
@@ -531,7 +536,6 @@ export async function PATCH(
 
     console.log("[PATCH] Parsing request body...");
     const body = await request.json();
-    console.log("[PATCH] Request body:", JSON.stringify(body, null, 2));
 
     // Step 4: Get company context
     const { company } = await getCompanyContext(user);
@@ -648,9 +652,6 @@ export async function PATCH(
     if (body.avatarUrl !== undefined && body.avatarUrl !== existingEmployee.avatarUrl) {
       profileUpdate.avatarUrl = body.avatarUrl;
       changedFields.push("avatarUrl");
-      if (existingEmployee.avatarUrl) {
-        void deleteImage(existingEmployee.avatarUrl, { bucket: "offer-images" }).catch(() => {});
-      }
     }
 
     if (Object.keys(profileUpdate).length > 0) {
@@ -662,13 +663,14 @@ export async function PATCH(
             data: { status: accountStatusUpdate },
           });
         }
-      });
-      try {
         await createAuditLog(
           fromCurrentUser(user, "EMPLOYEE_UPDATED", "employee", id, { changes: { changedFields } }),
+          tx,
         );
-      } catch (auditError) {
-        console.log("[PATCH] ⚠️ Profile audit log creation failed:", auditError);
+      });
+      // Remove the replaced avatar only once the new one is saved.
+      if ("avatarUrl" in profileUpdate && existingEmployee.avatarUrl) {
+        void deleteImage(existingEmployee.avatarUrl, { bucket: "offer-images" }).catch(() => {});
       }
     }
 
@@ -727,8 +729,7 @@ export async function PATCH(
       company,
     );
 
-    // Step 10: Create audit log for email change
-    await createEmailAuditLog(user, id, currentEmail, nextEmail);
+    // Step 10: the audit row was saved inside updateEmployeeEmail's transaction.
 
     // Step 11: Send email notifications
     const companyName = result?.company?.name ?? company?.name ?? "your company";

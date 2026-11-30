@@ -25,6 +25,7 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import type { CompanyAdminSummary } from "@/types";
 import { TableActionButton } from "./primitives";
 import type { CityReadiness, CompanyDetailPermissions, ImportPreview } from "./types";
+import { formatDateTimeDMY } from "@/lib/format";
 
 export function CityReadinessBanner({ readiness }: { readiness: CityReadiness }) {
   return (
@@ -45,7 +46,6 @@ export function CityReadinessBanner({ readiness }: { readiness: CityReadiness })
 }
 
 export function CompanyHeaderCard({ company }: { company: any }) {
-  const billing = company.billing;
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
@@ -70,11 +70,6 @@ export function CompanyHeaderCard({ company }: { company: any }) {
               · Activated {new Date(company.approvedAt).toLocaleDateString()}
             </span>
           )}
-          {billing?.renewalDate && (
-            <span>
-              · Renews {new Date(billing.renewalDate).toLocaleDateString()}
-            </span>
-          )}
         </div>
       </CardContent>
     </Card>
@@ -83,20 +78,11 @@ export function CompanyHeaderCard({ company }: { company: any }) {
 
 interface CompanyInfoCardProps {
   company: any;
-  canManageBilling: boolean;
-  onBillingStatusChange: (status: string) => void;
-  onSendBillingReminder: () => void;
-  sendingReminder: boolean;
+  /** Company-admin view: note that these contact details are internal to Perks & More. */
+  internalNote?: boolean;
 }
 
-export function CompanyInfoCard({
-  company,
-  canManageBilling,
-  onBillingStatusChange,
-  onSendBillingReminder,
-  sendingReminder,
-}: CompanyInfoCardProps) {
-  const billing = company.billing;
+export function CompanyInfoCard({ company, internalNote = false }: CompanyInfoCardProps) {
   return (
     <Card>
       <CardHeader>
@@ -104,9 +90,14 @@ export function CompanyInfoCard({
           <Building2 className="h-4 w-4" />
           Company Information
           <span className="text-xs font-normal text-muted-foreground">
-            (organization contact details — not the login email)
+            (Organization contact details, not the login email)
           </span>
         </CardTitle>
+        {internalNote && (
+          <p className="text-xs text-muted-foreground">
+            Only Perks &amp; More sees this. It is not shown in the app.
+          </p>
+        )}
       </CardHeader>
       <CardContent>
         <div className="grid grid-cols-1 gap-4 text-sm md:grid-cols-3">
@@ -115,7 +106,7 @@ export function CompanyInfoCard({
             <p className="font-medium">{company.name}</p>
           </div>
           <div>
-            <p className="text-muted-foreground">Contact Email</p>
+            <p className="text-muted-foreground">Contact email</p>
             <p className="flex items-center gap-1 font-medium">
               <Mail className="h-3.5 w-3.5 text-muted-foreground" />
               {company.email}
@@ -167,80 +158,6 @@ export function CompanyInfoCard({
             </p>
           </div>
         </div>
-
-        <div className="mt-6 border-t pt-4">
-          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Billing Information
-          </p>
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-muted-foreground">Status:</span>
-              {canManageBilling ? (
-                <select
-                  className="rounded border px-2 py-1 text-sm"
-                  value={billing?.billingStatus ?? "ACTIVE"}
-                  onChange={(e) => onBillingStatusChange(e.target.value)}
-                >
-                  <option value="ACTIVE">Active</option>
-                  <option value="INVOICE_OVERDUE">Invoice Overdue</option>
-                  <option value="ON_HOLD">On Hold</option>
-                </select>
-              ) : (
-                <StatusBadge status={billing?.billingStatus ?? "ACTIVE"} />
-              )}
-            </div>
-            {canManageBilling && billing?.billingStatus === "INVOICE_OVERDUE" && (
-              <Button
-                size="sm"
-                variant="warning"
-                onClick={onSendBillingReminder}
-                disabled={sendingReminder}
-              >
-                <Mail className="mr-1 h-4 w-4" />
-                {sendingReminder ? "Sending…" : "Send Reminder"}
-              </Button>
-            )}
-            <span className="text-sm text-muted-foreground">
-              Plan: <strong>{billing?.plan ?? "—"}</strong>
-            </span>
-            <span className="text-sm text-muted-foreground">
-              Cycle: <strong>{billing?.billingCycle ?? "—"}</strong>
-            </span>
-            {billing?.billingEmail && (
-              <span className="text-sm text-muted-foreground">
-                Billing Email: <strong>{billing.billingEmail}</strong>
-              </span>
-            )}
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
-            <div>
-              <p className="text-muted-foreground">Price / Employee</p>
-              <p className="font-medium">
-                ${Number(billing?.pricePerEmployee ?? 0).toFixed(2)}
-              </p>
-            </div>
-            <div>
-              <p className="text-muted-foreground">Next Renewal</p>
-              <p className="font-medium">
-                {billing?.renewalDate
-                  ? new Date(billing.renewalDate).toLocaleDateString()
-                  : "—"}
-              </p>
-            </div>
-            <div>
-              <p className="text-muted-foreground">Trial</p>
-              <p className="font-medium">
-                {billing?.isTrial
-                  ? `Until ${billing.trialEndsAt ? new Date(billing.trialEndsAt).toLocaleDateString() : "—"}`
-                  : "No"}
-              </p>
-            </div>
-            <div>
-              <p className="text-muted-foreground">Currency</p>
-              <p className="font-medium">{billing?.currency ?? "—"}</p>
-            </div>
-          </div>
-        </div>
       </CardContent>
     </Card>
   );
@@ -249,19 +166,26 @@ export function CompanyInfoCard({
 interface PrimaryAdminCardProps {
   primaryAdmin: CompanyAdminSummary | null;
   onAssign: () => void;
+  /** Company-admin view: note that these details are internal to Perks & More. */
+  internalNote?: boolean;
 }
 
-export function PrimaryAdminCard({ primaryAdmin, onAssign }: PrimaryAdminCardProps) {
+export function PrimaryAdminCard({ primaryAdmin, onAssign, internalNote = false }: PrimaryAdminCardProps) {
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <Star className="h-4 w-4 text-amber-500" />
-          Primary Administrator
+          Primary administrator
           <span className="text-xs font-normal text-muted-foreground">
-            (owns the company login and dashboard access)
+            (Owns the company login and dashboard access)
           </span>
         </CardTitle>
+        {internalNote && (
+          <p className="text-xs text-muted-foreground">
+            Only Perks &amp; More sees this. It is not shown in the app.
+          </p>
+        )}
       </CardHeader>
       <CardContent>
         {primaryAdmin ? (
@@ -296,7 +220,7 @@ export function PrimaryAdminCard({ primaryAdmin, onAssign }: PrimaryAdminCardPro
                 <p className="text-muted-foreground">Last Login</p>
                 <p className="text-xs font-medium">
                   {primaryAdmin.lastLoginAt
-                    ? new Date(primaryAdmin.lastLoginAt).toLocaleString()
+                    ? formatDateTimeDMY(primaryAdmin.lastLoginAt)
                     : "Never"}
                 </p>
               </div>
@@ -304,7 +228,7 @@ export function PrimaryAdminCard({ primaryAdmin, onAssign }: PrimaryAdminCardPro
                 <p className="text-muted-foreground">Badge</p>
                 <div>
                   <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-                    <KeyRound className="h-3 w-3" /> Primary Admin
+                    <KeyRound className="h-3 w-3" /> Primary admin
                   </span>
                 </div>
               </div>
@@ -344,6 +268,9 @@ interface AdministratorsCardProps {
   onReactivate: (admin: CompanyAdminSummary) => void;
   /** Revert an inactive admin that was promoted from an employee. */
   onRevertToEmployee: (admin: CompanyAdminSummary) => void;
+  /** Re-send the sign-up email to an admin who has never signed in. */
+  onResendInvite: (admin: CompanyAdminSummary) => void;
+  resendingAdminId: string | null;
 }
 
 export function AdministratorsCard({
@@ -357,6 +284,8 @@ export function AdministratorsCard({
   onDisable,
   onReactivate,
   onRevertToEmployee,
+  onResendInvite,
+  resendingAdminId,
 }: AdministratorsCardProps) {
   return (
     <Card>
@@ -412,6 +341,14 @@ export function AdministratorsCard({
                             From employee
                           </span>
                         )}
+                        {a.hasEmployeeRecord === false && (
+                          <span
+                            title="Added directly as an admin. They have no employee account, so they cannot be reverted to an employee."
+                            className="ml-2 inline-flex cursor-help items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground"
+                          >
+                            Admin only
+                          </span>
+                        )}
                         {isSelf && (
                           <span className="ml-2 text-xs font-normal text-muted-foreground">
                             (you)
@@ -423,6 +360,24 @@ export function AdministratorsCard({
                           <Mail className="h-3.5 w-3.5 text-muted-foreground" />
                           <span>{a.email}</span>
                         </div>
+                        {!a.lastLoginAt && a.inviteStatus === "FAILED" && (
+                          <span
+                            title={
+                              a.inviteStatusAt
+                                ? `Last attempt failed at ${new Date(a.inviteStatusAt).toLocaleString()}`
+                                : undefined
+                            }
+                            className="mt-1 inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-red-800 dark:bg-red-900/40 dark:text-red-200"
+                          >
+                            <AlertCircle className="h-3 w-3" /> Invite email failed
+                          </span>
+                        )}
+                        {!a.lastLoginAt && a.inviteStatus === "SENT" && (
+                          <span className="mt-1 block text-[11px] text-muted-foreground">
+                            Invite sent
+                            {a.inviteStatusAt ? ` ${new Date(a.inviteStatusAt).toLocaleString()}` : ""}
+                          </span>
+                        )}
                       </td>
                       <td className="py-2 pr-3">
                         <Badge variant={a.role === "OWNER" ? "default" : "secondary"}>
@@ -434,11 +389,26 @@ export function AdministratorsCard({
                       </td>
                       <td className="py-2 pr-3 text-xs text-muted-foreground">
                         {a.lastLoginAt
-                          ? new Date(a.lastLoginAt).toLocaleString()
+                          ? formatDateTimeDMY(a.lastLoginAt)
                           : "Never"}
                       </td>
                       <td className="py-2 pr-3 text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          {!a.lastLoginAt && a.isActive && !isSelf && (
+                            <TableActionButton
+                              onClick={() => onResendInvite(a)}
+                              disabled={resendingAdminId !== null}
+                              title="Send the sign-up email again"
+                              className={
+                                a.inviteStatus === "FAILED"
+                                  ? "text-destructive hover:text-destructive"
+                                  : undefined
+                              }
+                            >
+                              <Mail className="mr-1 h-3 w-3" />
+                              {resendingAdminId === a.id ? "Sending…" : "Resend invite"}
+                            </TableActionButton>
+                          )}
                           {permissions.transferPrimary && !isPrimary && a.isActive && (
                             <TableActionButton
                               onClick={() => onMakePrimary(a)}

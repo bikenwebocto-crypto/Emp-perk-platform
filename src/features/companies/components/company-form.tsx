@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useLead } from '@/hooks/queries/use-leads'
 import { leadToCompanyPrefill } from '@/lib/leads/prefill'
+import { LeadConvertBanner } from '@/features/leads/components/lead-convert-banner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { PhoneInput } from '@/components/ui/phone-input'
 import { isValidPhone, toE164 } from '@/lib/phone'
+import { getEmailError } from '@/lib/validation/credentials'
 import { Button } from '@/components/ui/button'
 import { LoadingButton } from '@/components/ui/loading-button'
 import { ArrowLeft, Save, Upload } from 'lucide-react'
@@ -68,7 +70,7 @@ export function CompanyForm() {
 
   // Converting a lead: /admin/companies/add?leadId=...
   const leadId = useSearchParams().get('leadId')
-  const { data: lead } = useLead(leadId)
+  const { data: lead, isLoading: leadLoading, error: leadError } = useLead(leadId)
   const prefilled = useRef(false)
   useEffect(() => {
     if (!lead || prefilled.current) return
@@ -94,8 +96,8 @@ export function CompanyForm() {
   const validate = (): boolean => {
     const errs: FormErrors = {}
     if (!form.name.trim()) errs.name = 'Company name is required'
-    if (!form.email.trim()) errs.email = 'Email is required'
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = 'Invalid email address'
+    const emailErr = getEmailError(form.email)
+    if (emailErr) errs.email = emailErr
     // if (!form.password) errs.password = 'Password is required'
     // else if (form.password.length < 8) errs.password = 'Password must be at least 8 characters'
     if (!form.firstName.trim()) errs.firstName = 'First name is required'
@@ -223,6 +225,10 @@ export function CompanyForm() {
         </Button> */}
       </div>
 
+      {leadId && (
+        <LeadConvertBanner leadId={leadId} lead={lead} isLoading={leadLoading} error={leadError} expectedType="EMPLOYER" />
+      )}
+
       {showBulk && (
         <CSVUploadDropzone onUpload={handleBulkUpload} isUploading={createCompany.isPending} acceptedFormats=".csv" />
       )}
@@ -290,7 +296,7 @@ export function CompanyForm() {
               </div>
             </div>
           </CardContent>
-          <CardHeader><CardTitle className="text-lg">Address</CardTitle></CardHeader>
+          <CardHeader className="pt-0"><CardTitle className="text-lg">Address</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div>
               <label className="mb-1 block text-sm font-medium">Address Line 1</label>

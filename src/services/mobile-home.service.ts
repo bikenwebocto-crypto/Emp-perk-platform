@@ -30,9 +30,14 @@
 //     geolocation flow lands it can be used to bias every section without
 //     breaking the wire format.
 
+import { notEndedBy } from '@/lib/offers/end-date';
 import { prisma } from '@/lib/prisma'
+import { redemptionResponseFields, type OfferChannel } from '@/lib/offers/channel'
 import { haversineKm, branchCoordinate } from '@/lib/distance'
 import { safeQuery } from '@/lib/prisma/safe-query'
+import { getVisibleScope } from '@/lib/offers/visible-merchants'
+
+type VisibleScope = { merchantIds: string[]; branchIds: string[] }
 
 // Minimal employee shape required by this service. Decoupled from
 // `EmployeeSession` (from `@/lib/employee-session`) so the service can
@@ -76,11 +81,16 @@ export interface MobileHomeOffer {
   discountValue: number
   discountPercent: number | null
   startDate: string
-  endDate: string
+  /** null = open-ended (Evergreen). */
+  endDate: string | null
   isFeatured: boolean
   isExclusive: boolean
   distance: number | null
   redemptionType: string | null
+  /** IN_STORE | ONLINE | BOTH */
+  channel: OfferChannel | null
+  /** e.g. ["ONLINE_CODE", "VIRTUAL_CARD_AUTO_VERIFY"] for Both */
+  redemptionTypes: string[]
   offerCode: string | null
   bookingUrl: string | null
   qrCodeUrl: string | null
@@ -154,16 +164,19 @@ const SECTION_LIMITS = {
 // place that filters LIVE offers (e.g. buildNearbyOffers) MUST reuse this.
 // Flash offers are excluded from every regular section; they are served
 // only by `/api/mobile/flash`.
-const liveOfferWhere = (now: Date) => ({
+// `scope` limits offers to merchants with a LIVE Evergreen and to branches
+// that Evergreen covers (one-perk rule; see getVisibleScope).
+const liveOfferWhere = (now: Date, scope: VisibleScope) => ({
   status: 'LIVE' as const,
   isFlash: false,
   startDate: { lte: now },
-  endDate: { gt: now },
+  AND: [notEndedBy(now)],
+  merchantId: { in: scope.merchantIds },
   merchant: {
     status: 'ACTIVE' as const,
     deletedAt: null,
     branches: {
-      some: { isActive: true, status: 'ACTIVE' as const, deletedAt: null },
+      some: { id: { in: scope.branchIds }, isActive: true, status: 'ACTIVE' as const, deletedAt: null },
     },
   },
 })
@@ -195,6 +208,7 @@ const offerSelect = {
   redemption: {
     select: {
       redemptionType: true,
+      redemptionTypes: true,
       configuration: true,
     },
   },
@@ -221,7 +235,7 @@ function mapOffer(
     title: string
     offerType: string
     startDate: Date
-    endDate: Date
+    endDate: Date | null
     isFeatured: boolean
     isExclusive: boolean
     content: {
@@ -233,6 +247,7 @@ function mapOffer(
     } | null
     redemption: {
       redemptionType: string | null
+      redemptionTypes?: string[] | null
       configuration: Record<string, unknown> | unknown
     } | null
     merchant: {
@@ -262,11 +277,12 @@ function mapOffer(
     discountValue,
     discountPercent: pricingConfig.percent as number ?? null,
     startDate: toIso(o.startDate),
-    endDate: toIso(o.endDate),
+    endDate: o.endDate ? toIso(o.endDate) : null,
     isFeatured: o.isFeatured,
     isExclusive: o.isExclusive,
     distance,
     redemptionType: o.redemption?.redemptionType ?? null,
+    ...redemptionResponseFields(o.redemption),
     offerCode: redemptionConfig.code as string ?? null,
     bookingUrl: redemptionConfig.bookingUrl as string ?? null,
     qrCodeUrl: redemptionConfig.qrCodeUrl as string ?? null,
@@ -297,9 +313,9 @@ function mapMerchant(
 // Section builders
 // ---------------------------------------------------------------------------
 
-async function buildDiscover(now: Date): Promise<MobileHomeOffer[]> {
+async function buildDiscover(now: Date, scope: VisibleScope): Promise<MobileHomeOffer[]> {
   const rows = await prisma.merchantOffer.findMany({
-    where: liveOfferWhere(now),
+    where: liveOfferWhere(now, scope),
     orderBy: [{ isFeatured: 'desc' }, { createdAt: 'desc' }],
     take: SECTION_LIMITS.discover,
     select: offerSelect,
@@ -323,6 +339,8 @@ async function buildBanners(now: Date): Promise<MobileHomeBanner[]> {
               { expiresAt: { gt: now } },
             ],
           },
+          // Merchant's primary category inactive → its banners are hidden.
+          merchant: { category: { is: { isActive: true } } },
         },
         include: {
           content: true,
@@ -349,12 +367,14 @@ async function buildBanners(now: Date): Promise<MobileHomeBanner[]> {
 
 async function buildBrandsNearYou(
   location: Location | null,
+  scope: VisibleScope,
 ): Promise<MobileHomeMerchant[]> {
   const rows = await prisma.merchant.findMany({
     where: {
       status: 'ACTIVE',
       deletedAt: null,
-      branches: { some: { isActive: true, status: 'ACTIVE', deletedAt: null } },
+      id: { in: scope.merchantIds },
+      branches: { some: { id: { in: scope.branchIds }, isActive: true, status: 'ACTIVE', deletedAt: null } },
     },
     take: SECTION_LIMITS.nearBrands * 3, // overscan then re-sort in memory
     orderBy: [{ isFeatured: 'desc' }, { isTopRated: 'desc' }, { businessName: 'asc' }],
@@ -366,7 +386,7 @@ async function buildBrandsNearYou(
       isTopRated: true,
       category: { select: { id: true, name: true, icon: true } },
       branches: {
-        where: { deletedAt: null, status: 'ACTIVE' },
+        where: { id: { in: scope.branchIds }, deletedAt: null, status: 'ACTIVE' },
         select: { latitude: true, longitude: true, isPrimary: true },
       },
       _count: {
@@ -375,7 +395,7 @@ async function buildBrandsNearYou(
             where: {
               status: 'LIVE',
               startDate: { lte: new Date() },
-              endDate: { gt: new Date() },
+              AND: [notEndedBy(new Date())],
             },
           },
         },
@@ -404,7 +424,7 @@ async function buildBrandsNearYou(
   return enriched.slice(0, SECTION_LIMITS.nearBrands).map((e) => mapMerchant(e.merchant, e.distance))
 }
 
-async function buildForYou(employeeId: string, now: Date): Promise<MobileHomeOffer[]> {
+async function buildForYou(employeeId: string, now: Date, scope: VisibleScope): Promise<MobileHomeOffer[]> {
   const limit = SECTION_LIMITS.forYou
   const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
 
@@ -434,7 +454,7 @@ async function buildForYou(employeeId: string, now: Date): Promise<MobileHomeOff
   // Newest live offers, minus the given ids. Used for cold start and backfill.
   const newestLive = (excludeIds: string[], take: number) =>
     prisma.merchantOffer.findMany({
-      where: { ...liveOfferWhere(now), id: { notIn: excludeIds } },
+      where: { ...liveOfferWhere(now, scope), id: { notIn: excludeIds } },
       orderBy: { createdAt: 'desc' },
       take,
       select: offerSelect,
@@ -466,7 +486,7 @@ async function buildForYou(employeeId: string, now: Date): Promise<MobileHomeOff
   // Fetch more than we need so ranking has something to choose from.
   const candidates = await prisma.merchantOffer.findMany({
     where: {
-      ...liveOfferWhere(now),
+      ...liveOfferWhere(now, scope),
       id: { notIn: redeemedIds },
       OR: [
         ...(topCategoryIds.length > 0 ? [{ categoryId: { in: topCategoryIds } }] : []),
@@ -500,10 +520,11 @@ async function buildForYou(employeeId: string, now: Date): Promise<MobileHomeOff
 async function buildNearbyOffers(
   now: Date,
   location: Location | null,
+  scope: VisibleScope,
 ): Promise<MobileHomeOffer[]> {
   if (!location) {
     const rows = await prisma.merchantOffer.findMany({
-      where: liveOfferWhere(now),
+      where: liveOfferWhere(now, scope),
       orderBy: { createdAt: 'desc' },
       take: SECTION_LIMITS.nearbyOffers,
       select: offerSelect,
@@ -511,12 +532,12 @@ async function buildNearbyOffers(
     return rows.map((o) => mapOffer(o, null))
   }
 
-  // Reuse `liveOfferWhere(now)` as the single source of truth for branch
+  // Reuse `liveOfferWhere(now, scope)` as the single source of truth for branch
   // visibility. Previously the location path used a slightly looser
   // `branches: { some: { deletedAt: null, status: 'ACTIVE' } }` (no
   // `isActive` check) — fixed in this version.
   const rows = await prisma.merchantOffer.findMany({
-    where: liveOfferWhere(now),
+    where: liveOfferWhere(now, scope),
     take: SECTION_LIMITS.nearbyOffers * 3,
     orderBy: [{ isFeatured: 'desc' }, { createdAt: 'desc' }],
     select: {
@@ -525,7 +546,7 @@ async function buildNearbyOffers(
         select: {
           ...offerSelect.merchant.select,
           branches: {
-            where: { deletedAt: null, status: 'ACTIVE', isActive: true },
+            where: { id: { in: scope.branchIds }, deletedAt: null, status: 'ACTIVE', isActive: true },
             select: { latitude: true, longitude: true, isPrimary: true },
           },
         },
@@ -552,9 +573,9 @@ async function buildNearbyOffers(
   })
 }
 
-async function buildNewArrivals(now: Date): Promise<MobileHomeOffer[]> {
+async function buildNewArrivals(now: Date, scope: VisibleScope): Promise<MobileHomeOffer[]> {
   const rows = await prisma.merchantOffer.findMany({
-    where: liveOfferWhere(now),
+    where: liveOfferWhere(now, scope),
     orderBy: { createdAt: 'desc' },
     take: SECTION_LIMITS.newArrivals,
     select: offerSelect,
@@ -565,9 +586,9 @@ async function buildNewArrivals(now: Date): Promise<MobileHomeOffer[]> {
 // Most Requested — ranked by tap on Redeem button (redemption intent).
 // Uses clickCount from offer_analytics to surface offers employees most
 // frequently attempt to redeem.
-async function buildMostRequested(now: Date): Promise<MobileHomeOffer[]> {
+async function buildMostRequested(now: Date, scope: VisibleScope): Promise<MobileHomeOffer[]> {
   const rows = await prisma.merchantOffer.findMany({
-    where: liveOfferWhere(now),
+    where: liveOfferWhere(now, scope),
     orderBy: [
       { analytics: { clickCount: 'desc' } },
       { isFeatured: 'desc' },
@@ -582,9 +603,9 @@ async function buildMostRequested(now: Date): Promise<MobileHomeOffer[]> {
 // Most Redeemed — ranked by completed redemption count.
 // Uses redeemedCount from offer_redemption_capacity (the atomically
 // maintained counter that increments on each successful Redemption record).
-async function buildMostRedeemed(now: Date): Promise<MobileHomeOffer[]> {
+async function buildMostRedeemed(now: Date, scope: VisibleScope): Promise<MobileHomeOffer[]> {
   const rows = await prisma.merchantOffer.findMany({
-    where: liveOfferWhere(now),
+    where: liveOfferWhere(now, scope),
     orderBy: [
       { capacity: { redeemedCount: 'desc' } },
       { isFeatured: 'desc' },
@@ -598,13 +619,13 @@ async function buildMostRedeemed(now: Date): Promise<MobileHomeOffer[]> {
 
 const EXPIRING_SOON_DAYS = 2
 
-async function buildExpiringSoon(now: Date): Promise<MobileHomeOffer[]> {
+async function buildExpiringSoon(now: Date, scope: VisibleScope): Promise<MobileHomeOffer[]> {
   const cutoff = new Date(now.getTime() + EXPIRING_SOON_DAYS * 24 * 60 * 60 * 1000)
 
   const rows = await prisma.merchantOffer.findMany({
     where: {
       AND: [
-        liveOfferWhere(now),                    // still live: active, approved, not paused, etc.
+        liveOfferWhere(now, scope),                    // still live: active, approved, not paused, etc.
         { endDate: { gt: now, lte: cutoff } },  // expires within the next 45 days
       ],
     },
@@ -640,6 +661,7 @@ export async function getMobileHomeLight({
   location,
 }: GetMobileHomeInput) {
   const now = new Date();
+  const scope = await getVisibleScope(now);
 
   const [
     company,
@@ -658,9 +680,9 @@ export async function getMobileHomeLight({
     }),
 
     buildBanners(now),
-    buildDiscover(now),
-    buildNewArrivals(now),
-    buildExpiringSoon(now),
+    buildDiscover(now, scope),
+    buildNewArrivals(now, scope),
+    buildExpiringSoon(now, scope),
   ]);
 
   return {
@@ -713,6 +735,7 @@ export async function getMobileHomeHeavy({
   location,
 }: GetMobileHomeInput) {
   const now = new Date();
+  const scope = await getVisibleScope(now);
 
   const [
     nearBrands,
@@ -721,11 +744,11 @@ export async function getMobileHomeHeavy({
     mostRequested,
     mostRedeemed,
   ] = await Promise.all([
-    buildBrandsNearYou(location ?? null),
-    buildForYou(employee.id, now),
-    buildNearbyOffers(now, location ?? null),
-    buildMostRequested(now),
-    buildMostRedeemed(now),
+    buildBrandsNearYou(location ?? null, scope),
+    buildForYou(employee.id, now, scope),
+    buildNearbyOffers(now, location ?? null, scope),
+    buildMostRequested(now, scope),
+    buildMostRedeemed(now, scope),
   ]);
 
   // All offers from all offer-based sections

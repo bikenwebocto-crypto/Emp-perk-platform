@@ -20,6 +20,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { NotificationService } from '@/services/notification.service';
+import { createAuditLog } from '@/services/audit-log.service';
 import type { Recipient } from '@/services/notification.service';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -28,7 +29,7 @@ const DAY_MS = 24 * HOUR_MS;
 interface OfferForNotify {
   id: string;
   title: string;
-  endDate: Date;
+  endDate: Date | null;
 }
 
 class OfferExpiryScheduler {
@@ -70,16 +71,33 @@ class OfferExpiryScheduler {
     // (cron + request-triggered) gets count 0 and must not notify again.
     const transitioned: OfferForNotify[] = [];
     for (const offer of offers) {
-      const { count } = await prisma.merchantOffer.updateMany({
-        where: { id: offer.id, status: 'LIVE' },
-        data: { status: 'EXPIRED', expiresAt: offer.endDate },
+      // The transition and its audit row commit together, so an offer can
+      // never disappear from the catalogue without evidence of why.
+      const changed = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.merchantOffer.updateMany({
+          where: { id: offer.id, status: 'LIVE' },
+          data: { status: 'EXPIRED', expiresAt: offer.endDate },
+        });
+        if (count !== 1) return false;
+        await createAuditLog(
+          {
+            actorType: 'system',
+            action: 'OFFER_AUTO_EXPIRED',
+            entityType: 'merchant_offer',
+            entityId: offer.id,
+            changes: { status: { from: 'LIVE', to: 'EXPIRED' } },
+            metadata: { endDate: offer.endDate, source: 'offer-expiry-scheduler' },
+          },
+          tx,
+        );
+        return true;
       });
-      if (count === 1) transitioned.push(offer);
+      if (changed) transitioned.push(offer);
     }
 
     // Notify only offers this run expired, and only if they expired within
     // the last 24 hours.
-    const recent = transitioned.filter((offer) => offer.endDate >= cutoff);
+    const recent = transitioned.filter((offer) => offer.endDate != null && offer.endDate >= cutoff);
     for (const offer of recent) {
       await this.notifySavedEmployees(
         offer,
@@ -127,7 +145,7 @@ class OfferExpiryScheduler {
     });
 
     for (const offer of offers) {
-      if (offer.endDate >= startToday) continue;
+      if (!offer.endDate || offer.endDate >= startToday) continue;
       await this.notifySavedEmployees(
         offer,
         'OFFER_EXPIRING',

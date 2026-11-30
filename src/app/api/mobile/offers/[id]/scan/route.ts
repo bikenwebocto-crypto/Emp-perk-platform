@@ -1,3 +1,4 @@
+import { hasEnded } from '@/lib/offers/end-date';
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getAuthenticatedMobileEmployee } from '@/lib/mobile-auth'
@@ -14,6 +15,7 @@ import {
   reserveCapacity,
 } from '@/lib/redemption-tracking'
 import { createAuditLog } from '@/services/audit-log.service'
+import { offerSupportsRedemptionType } from '@/lib/offers/channel'
 import { BUSINESS_NOTIFICATION_TEMPLATES, channels, publishBusinessNotification } from '@/services/business-notification.service'
 
 export async function POST(
@@ -57,10 +59,11 @@ export async function POST(
         merchant: {
           include: {
             branches: { where: { deletedAt: null, status: 'ACTIVE' } },
+            category: { select: { isActive: true } },
           },
         },
         pricing: { select: { configuration: true } },
-        redemption: { select: { redemptionType: true, configuration: true, maxRedemptions: true } },
+        redemption: { select: { redemptionType: true, redemptionTypes: true, configuration: true, maxRedemptions: true } },
       },
     })
 
@@ -86,7 +89,7 @@ export async function POST(
         { status: 400 },
       )
     }
-    if (offer.endDate <= now) {
+    if (hasEnded(offer.endDate, now)) {
       return NextResponse.json(
         { success: false, error: { code: 'EXPIRED_OFFER', message: 'Offer has expired' } },
         { status: 400 },
@@ -107,7 +110,14 @@ export async function POST(
       )
     }
 
-    if (offer.redemption?.redemptionType !== 'IN_STORE_QR') {
+    if (!offer.merchant.category?.isActive) {
+      return NextResponse.json(
+        { success: false, error: { code: 'CATEGORY_INACTIVE', message: 'Merchant category is inactive' } },
+        { status: 400 },
+      )
+    }
+
+    if (!offerSupportsRedemptionType(offer.redemption, 'IN_STORE_QR')) {
       return NextResponse.json(
         {
           success: false,

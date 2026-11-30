@@ -2,6 +2,7 @@
 import { use, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { formatBranchAddress, formatBranchName } from '@/lib/format'
 import {
   ArrowLeft, Package, Pencil, Trash2, MapPin, BarChart3,
   Image as ImageIcon, Phone, Mail, Globe, Store,
@@ -17,6 +18,7 @@ import { StoreMap } from '@/components/shared/store-map'
 import { useMerchantById, useMerchantOffers, useDeleteMerchant } from '@/hooks/queries/use-merchants'
 import { useAdminMerchantStoreMap } from '@/hooks/queries/use-store-map'
 import { showToast } from '@/hooks/use-toast'
+import { showEmailWarnings } from '@/lib/email-warnings.client'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { EditOfferModal } from "@/features/merchant/offers/components/edit-offer-modal"
 import type { ColumnDef } from '@/types'
@@ -37,17 +39,26 @@ export default function MerchantDetailPage({ params }: { params: Promise<{ id: s
   const [activeTab, setActiveTab] = useState<Tab>('overview')
   const [selectedOffer, setSelectedOffer] = useState<any | null>(null)  
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleteReason, setDeleteReason] = useState('')
+  const [revokeOffer, setRevokeOffer] = useState<any | null>(null)
+  const [revokeReason, setRevokeReason] = useState('')
+  const [revoking, setRevoking] = useState(false)
   const deleteMerchant = useDeleteMerchant()
 
   const handleDelete = useCallback(() => {
-    deleteMerchant.mutate(id, {
+    const reason = deleteReason.trim()
+    if (!reason) {
+      showToast({ type: 'error', title: 'Reason required', description: 'Please provide a reason for deletion' })
+      return
+    }
+    deleteMerchant.mutate({ id, reason }, {
       onSuccess: (res: any) => {
         showToast({ type: 'success', title: res.message ?? 'Merchant deleted' })
         router.push('/admin/merchants')
       },
       onError: (err: Error) => showToast({ type: 'error', title: 'Delete failed', description: err.message }),
     })
-  }, [id, deleteMerchant, router])
+  }, [id, deleteMerchant, router, deleteReason])
 
   const {
     data: merchantRes,
@@ -59,7 +70,31 @@ export default function MerchantDetailPage({ params }: { params: Promise<{ id: s
     data: offersRes,
     isLoading: offersLoading,
     error: offersError,
+    refetch: refetchOffers,
   } = useMerchantOffers(id)
+
+  const handleRevoke = async () => {
+    if (!revokeReason.trim()) {
+      showToast({ type: 'error', title: 'Reason required', description: 'Please provide a reason for revoking the offer.' })
+      return
+    }
+    setRevoking(true)
+    try {
+      const res = await fetch(`/api/admin/merchants/${id}/offers/${revokeOffer.id}/revoke`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: revokeReason.trim() }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to revoke offer')
+      showToast({ type: 'success', title: 'Offer revoked' })
+      showEmailWarnings(json)
+      setRevokeOffer(null)
+      setRevokeReason('')
+      await refetchOffers()
+    } catch (error) {
+      showToast({ type: 'error', title: 'Revoke failed', description: error instanceof Error ? error.message : 'Please try again.' })
+    } finally { setRevoking(false) }
+  }
 
   const { data: storeBranches = [], isLoading: storeLoading } = useAdminMerchantStoreMap(id)
 
@@ -112,7 +147,7 @@ export default function MerchantDetailPage({ params }: { params: Promise<{ id: s
   ]
 
   // Build a readable address line from whatever fields are present
-  const addressParts = [merchant.addressLine1, merchant.city, merchant.country].filter(Boolean)
+  const addressParts = [merchant.addressLine1, merchant.addressLine2, merchant.city].filter(Boolean)
   const fullAddress = addressParts.length ? addressParts.join(', ') : null
 
   // Email lives on the linked account; fall back to the merchant row for older data.
@@ -159,7 +194,7 @@ const handleEditOffer = (offer: any) => {
         return `${o.discountPercent ?? 0}%`
       }
 
-      return `£${Number(o.discountValue ?? 0).toFixed(2)}`
+      return `€${Number(o.discountValue ?? 0).toFixed(2)}`
     },
   },
   {
@@ -182,14 +217,14 @@ const handleEditOffer = (offer: any) => {
     key: 'endDate',
     header: 'End',
     render: (o: any) =>
-      new Date(o.endDate).toLocaleDateString(),
+      o.endDate ? new Date(o.endDate).toLocaleDateString() : 'No end date',
   },
   {
   key: "actions",
   header: "Actions",
   align: "center",
   render: (o: any) => (
-    <Button
+    <div className="flex justify-center gap-2"><Button
       type="button"
       variant="outline"
       size="sm"
@@ -201,6 +236,9 @@ const handleEditOffer = (offer: any) => {
       <Pencil className="mr-1 h-4 w-4" />
       Edit
     </Button>
+    {o.status === 'LIVE' && (
+      <Button type="button" variant="destructive" size="sm" onClick={(e) => { e.stopPropagation(); setRevokeOffer(o) }}>Revoke</Button>
+    )}</div>
   ),
 },
 ]
@@ -393,11 +431,9 @@ const handleEditOffer = (offer: any) => {
                     >
                       <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">
-                          {branch.name ?? branch.branchName ?? 'Branch'}
-                        </p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {[branch.address, branch.city].filter(Boolean).join(', ') || 'No address on file'}
+                        <p className="break-words text-sm font-medium">{formatBranchName(branch)}</p>
+                        <p className="break-words text-xs text-muted-foreground">
+                          {formatBranchAddress(branch)}
                         </p>
                       </div>
                     </button>
@@ -458,6 +494,10 @@ const handleEditOffer = (offer: any) => {
         />
       )}
 
+      <ConfirmDialog open={!!revokeOffer} title="Revoke offer" message={`Revoke ${revokeOffer?.title ?? 'this offer'} and notify the merchant?`} confirmLabel="Revoke" loading={revoking} onConfirm={handleRevoke} onCancel={() => { if (!revoking) { setRevokeOffer(null); setRevokeReason('') } }}>
+        <label className="text-sm font-medium" htmlFor="revoke-reason">Reason for revocation *</label>
+        <textarea id="revoke-reason" className="mt-2 flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm" value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} disabled={revoking} />
+      </ConfirmDialog>
       <ConfirmDialog
         open={confirmDelete}
         title="Delete Merchant"
@@ -465,8 +505,25 @@ const handleEditOffer = (offer: any) => {
         confirmLabel="Delete"
         loading={deleteMerchant.isPending}
         onConfirm={handleDelete}
-        onCancel={() => setConfirmDelete(false)}
-      />
+        onCancel={() => {
+          if (deleteMerchant.isPending) return
+          setConfirmDelete(false)
+          setDeleteReason('')
+        }}
+      >
+        <div className="space-y-2">
+          <label className="text-sm font-medium">
+            Reason for deletion <span className="text-destructive">*</span>
+          </label>
+          <textarea
+            className="flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            placeholder="e.g. Duplicate account, merchant requested closure..."
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+            disabled={deleteMerchant.isPending}
+          />
+        </div>
+      </ConfirmDialog>
       <EditOfferModal
         open={isEditModalOpen}
         offer={selectedOffer}
@@ -478,4 +535,4 @@ const handleEditOffer = (offer: any) => {
       />
     </div>
   )
-}		
+}

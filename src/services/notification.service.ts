@@ -1,3 +1,4 @@
+import { getAppUrl } from '@/lib/app-url'
 import { prisma } from '@/lib/prisma'
 import { emailService } from '@/lib/email/email'
 import type { NotificationType } from '@/types/notification'
@@ -9,6 +10,7 @@ import type {
   NotificationEvent,
 } from '@prisma/client'
 import { PushService } from './push.service'
+import { escapeHtmlContent, renderTemplate } from '@/emails/renderer'
 
 // ============================================================
 // RECIPIENT TYPES
@@ -35,6 +37,35 @@ export interface PublishNotificationOptions {
   referenceType?: string
   referenceId?: string
   metadata?: Record<string, unknown>
+  /** Extra detail shown in the email body only (e.g. a rejection reason). */
+  emailDetail?: string | null
+  /** Call-to-action link in the email. Relative paths use NEXT_PUBLIC_APP_URL. */
+  actionUrl?: string
+  actionLabel?: string
+  /** Full spec email (subject + HTML). Replaces the generic notification email. */
+  email?: { subject: string; html: string } | null
+}
+
+export interface EmailDeliveryFailure {
+  role: RecipientRole
+  recipientId: string
+  email: string | null
+  reason: string
+}
+
+export interface EmailDeliverySummary {
+  /** EMAIL was requested for this notification. */
+  requested: boolean
+  attempted: number
+  sent: number
+  failed: EmailDeliveryFailure[]
+  /** EMAIL was requested but nobody could receive it (no recipients / all opted out). */
+  noRecipients: boolean
+}
+
+export interface PublishResult {
+  notifications: NotificationEvent[]
+  email: EmailDeliverySummary
 }
 
 // ============================================================
@@ -56,12 +87,23 @@ export interface NotificationPreferenceRecord {
 // NOTIFICATION SERVICE
 // ============================================================
 
+/** Same event for the same recipient within this window is treated as a double-submit. */
+const DUPLICATE_WINDOW_MS = 60_000
+
 class NotificationServiceClass {
   /**
    * Publish a notification to one or more recipients.
    * This is the single entry point for all notification creation.
    */
   async publish(options: PublishNotificationOptions): Promise<NotificationEvent[]> {
+    return (await this.publishDetailed(options)).notifications
+  }
+
+  /**
+   * Same as publish, but waits for email delivery and reports which emails
+   * failed, so callers can tell the admin an email was not delivered.
+   */
+  async publishDetailed(options: PublishNotificationOptions): Promise<PublishResult> {
     const {
       type,
       recipients,
@@ -74,7 +116,22 @@ class NotificationServiceClass {
       metadata,
     } = options
 
-    if (!recipients.length) return []
+    const emailRequested = channels.includes('EMAIL')
+    const emailSummary: EmailDeliverySummary = {
+      requested: emailRequested,
+      attempted: 0,
+      sent: 0,
+      failed: [],
+      noRecipients: false,
+    }
+
+    if (!recipients.length) {
+      if (emailRequested) {
+        emailSummary.noRecipients = true
+        console.warn('[NotificationService] Email requested but there are no recipients', { type, title, referenceType, referenceId })
+      }
+      return { notifications: [], email: emailSummary }
+    }
 
     const createdNotifications: NotificationEvent[] = []
 
@@ -123,6 +180,15 @@ class NotificationServiceClass {
         }
       }
     }
+    // Recipients skipped as duplicates have no new record: leave them out of
+    // push/email instead of sending again or reporting a false failure.
+    const hasRecord = (r: Recipient) => recipientToNotification.has(`${r.role}:${r.id}`)
+    const emailWantedBeforeDedup = emailRecipients.length > 0
+    for (const list of [pushRecipients, emailRecipients, smsRecipients]) {
+      const kept = list.filter(hasRecord)
+      list.splice(0, list.length, ...kept)
+    }
+
     const notificationIdsFor = (list: Recipient[]): string[] =>
       list
         .map((r) => recipientToNotification.get(`${r.role}:${r.id}`)?.id)
@@ -151,18 +217,26 @@ class NotificationServiceClass {
             ...result,
           })
           const ids = notificationIdsFor(pushRecipients)
-          const updated = await this.updateDeliveryStatus(
-            ids,
-            'PUSH',
-            result.successful > 0 ? 'DELIVERED' : 'FAILED',
-            result.successful > 0 ? undefined : result.errors?.[0]?.code
-          )
+          // No device tokens means the recipient never registered a mobile
+          // device: that is a skip, not a failure, and it needs a reason.
+          const pushStatus: NotificationDeliveryStatus =
+            result.successful > 0 ? 'DELIVERED' : result.attempted === 0 ? 'SKIPPED' : 'FAILED'
+          const pushError =
+            pushStatus === 'DELIVERED'
+              ? undefined
+              : pushStatus === 'SKIPPED'
+                ? 'No registered mobile device (no push token)'
+                : result.errors?.map((e) => `${e.code} x${e.count}`).join(', ') || 'Push provider reported failure without an error code'
+          if (pushStatus === 'FAILED') {
+            console.error('[NotificationService] Push not delivered', { type, title, reason: pushError })
+          }
+          const updated = await this.updateDeliveryStatus(ids, 'PUSH', pushStatus, pushError)
           console.log('[NotificationService] Mobile push delivered & delivery record synced', {
             type,
             title,
             successful: result.successful,
             failed: result.failed,
-            status: result.successful > 0 ? 'DELIVERED' : 'FAILED',
+            status: pushStatus,
             deliveryRecordsUpdated: updated.count,
           })
           if (result.failed > 0) {
@@ -180,10 +254,34 @@ class NotificationServiceClass {
         })
     }
 
-    // Dispatch emails asynchronously (non-blocking)
+    // Emails are awaited so failures can be reported back to the caller.
     if (emailRecipients.length) {
-      this.dispatchEmails(createdNotifications, emailRecipients).catch((err) => {
-        console.error('[NotificationService] Email dispatch failed:', err)
+      try {
+        const result = await this.dispatchEmails(createdNotifications, emailRecipients, options)
+        emailSummary.attempted = result.attempted
+        emailSummary.sent = result.sent
+        emailSummary.failed = result.failed
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error('[NotificationService] Email dispatch failed', { type, title, reason, err })
+        await this.updateDeliveryStatus(notificationIdsFor(emailRecipients), 'EMAIL', 'FAILED', reason.slice(0, 500)).catch(() => {})
+        emailSummary.attempted = emailRecipients.length
+        emailSummary.failed = emailRecipients.map((r) => ({
+          role: r.role,
+          recipientId: r.id,
+          email: null,
+          reason: err instanceof Error ? err.message : String(err),
+        }))
+      }
+    } else if (emailWantedBeforeDedup) {
+      // Every email recipient was a duplicate of an event sent moments ago:
+      // the email already went out, so this is not a failure.
+    } else if (emailRequested) {
+      emailSummary.noRecipients = true
+      console.warn('[NotificationService] Email not sent: every recipient has email notifications turned off', {
+        type,
+        title,
+        recipients,
       })
     }
 
@@ -197,7 +295,20 @@ class NotificationServiceClass {
       )
     }
 
-    return createdNotifications
+    return { notifications: createdNotifications, email: emailSummary }
+  }
+
+  async adminRecipients(): Promise<Recipient[]> {
+    const admins = await prisma.adminUser.findMany({ where: { isActive: true }, select: { id: true } })
+    return admins.map((a) => ({ role: 'admin', id: a.id }))
+  }
+
+  async companyAdminRecipients(companyId: string): Promise<Recipient[]> {
+    const admins = await prisma.companyAdmin.findMany({
+      where: { companyId, isActive: true },
+      select: { id: true },
+    })
+    return admins.map((a) => ({ role: 'company_admin', id: a.id }))
   }
 
   /**
@@ -368,10 +479,15 @@ class NotificationServiceClass {
 
     let targetIds = recipientsWithChannels
     if (data.referenceId) {
+      // Duplicate guard for double-submits/retries only. It must be time-boxed:
+      // the same event can legitimately repeat later (pause → reactivate →
+      // pause again yields an identical title), and an unbounded check
+      // silently dropped those notifications and their emails.
       const existing = await prisma.notificationEvent.findMany({
         where: {
           referenceId: data.referenceId,
           title: data.title,
+          createdAt: { gte: new Date(Date.now() - DUPLICATE_WINDOW_MS) },
           AND: [
             { OR: [{ type: data.type }, { referenceType: data.type }] },
             { OR: recipientsWithChannels.map((id) => ({ [foreignKey]: id })) },
@@ -381,6 +497,14 @@ class NotificationServiceClass {
       })
       const existingIds = new Set(existing.map((row) => (row as any)[foreignKey]))
       targetIds = recipientsWithChannels.filter((id) => !existingIds.has(id))
+      if (existingIds.size) {
+        console.log('[NotificationService] Skipped duplicate notification (same event sent moments ago)', {
+          role,
+          title: data.title,
+          referenceId: data.referenceId,
+          skipped: [...existingIds],
+        })
+      }
     }
     if (!targetIds.length) return []
 
@@ -487,50 +611,65 @@ class NotificationServiceClass {
 
   private async dispatchEmails(
     notifications: NotificationEvent[],
-    recipients: Recipient[]
-  ): Promise<void> {
+    recipients: Recipient[],
+    options: Pick<PublishNotificationOptions, 'emailDetail' | 'actionUrl' | 'actionLabel' | 'email'>
+  ): Promise<{ attempted: number; sent: number; failed: EmailDeliveryFailure[] }> {
     // Deduplicate recipients
     const uniqueRecipients = [...new Map(recipients.map((r) => [`${r.role}:${r.id}`, r])).values()]
 
-    const delivered: string[] = []
-    const failed: string[] = []
+    let sent = 0
+    const failures: EmailDeliveryFailure[] = []
 
     for (const recipient of uniqueRecipients) {
       const notification = notifications.find((n) => {
         const fkField = this.getForeignKeyField(recipient.role)
         return (n as any)[fkField] === recipient.id
       })
-      if (!notification) continue
-
-      // Look up email
-      const email = await this.lookupEmail(recipient)
-      if (!email) {
-        failed.push(notification.id)
+      if (!notification) {
+        console.error('[NotificationService] Email not delivered', { recipient, reason: 'Notification record was not created' })
+        failures.push({ role: recipient.role, recipientId: recipient.id, email: null, reason: 'Notification record was not created' })
         continue
       }
 
-      try {
-        // Send email
-        await emailService.sendEmail({
-          to: email,
-          subject: notification.title,
-          html: this.buildEmailHtml(notification),
-        })
-
-        delivered.push(notification.id)
-
-        // Mark the event as delivered for backward compatibility
-        await prisma.notificationEvent.update({
-          where: { id: notification.id },
-          data: { deliveredAt: new Date() },
-        })
-      } catch {
-        failed.push(notification.id)
+      const email = await this.lookupEmail(recipient)
+      if (!email) {
+        const reason = 'No email address on the linked account'
+        console.error('[NotificationService] Email not delivered', { recipient, notificationId: notification.id, reason })
+        failures.push({ role: recipient.role, recipientId: recipient.id, email: null, reason })
+        await this.updateDeliveryStatus([notification.id], 'EMAIL', 'FAILED', reason)
+        continue
       }
+
+      let reason: string | null = null
+      try {
+        // sendEmail returns { success: false } instead of throwing, so check it.
+        const result = await emailService.sendEmail({
+          to: email,
+          subject: options.email?.subject ?? notification.title,
+          html: options.email?.html ?? this.buildEmailHtml(notification, options),
+        })
+        if (!result.success) reason = result.error ??'Email provider rejected the message'
+      } catch (err) {
+        reason = err instanceof Error ? err.message : String(err)
+      }
+
+      if (reason) {
+        console.error('[NotificationService] Email not delivered', { recipient, email, notificationId: notification.id, reason })
+        failures.push({ role: recipient.role, recipientId: recipient.id, email, reason })
+        await this.updateDeliveryStatus([notification.id], 'EMAIL', 'FAILED', reason.slice(0, 500))
+        continue
+      }
+
+      sent++
+      await this.updateDeliveryStatus([notification.id], 'EMAIL', 'DELIVERED')
+      // Mark the event as delivered for backward compatibility
+      await prisma.notificationEvent.update({
+        where: { id: notification.id },
+        data: { deliveredAt: new Date() },
+      })
     }
 
-    await this.updateDeliveryStatus(delivered, 'EMAIL', 'DELIVERED')
-    await this.updateDeliveryStatus(failed, 'EMAIL', 'FAILED', 'Email send failed')
+    return { attempted: uniqueRecipients.length, sent, failed: failures }
   }
 
   private async lookupEmail(recipient: Recipient): Promise<string | null> {
@@ -564,23 +703,28 @@ class NotificationServiceClass {
     return map[role]
   }
 
-  private buildEmailHtml(notification: NotificationEvent): string {
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head><meta charset="utf-8"></head>
-      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
-        <div style="background: #f8fafc; border-radius: 8px; padding: 24px; border: 1px solid #e2e8f0;">
-          <h2 style="color: #1e293b; margin: 0 0 12px;">${notification.title}</h2>
-          ${notification.body ? `<p style="color: #475569; line-height: 1.6; margin: 0;">${notification.body}</p>` : ''}
-          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;">
-          <p style="color: #94a3b8; font-size: 12px; margin: 0;">
-            Priority: ${notification.priority} · ${new Date(notification.createdAt).toLocaleDateString()}
-          </p>
-        </div>
-      </body>
-      </html>
+  private buildEmailHtml(
+    notification: NotificationEvent,
+    options: Pick<PublishNotificationOptions, 'emailDetail' | 'actionUrl' | 'actionLabel'> = {}
+  ): string {
+    const appUrl = getAppUrl()
+    const actionHref = options.actionUrl
+      ? /^https?:\/\//.test(options.actionUrl)
+        ? options.actionUrl
+        : appUrl
+          ? `${appUrl}${options.actionUrl.startsWith('/') ? '' : '/'}${options.actionUrl}`
+          : null
+      : null
+    const bodyHtml = `
+      ${notification.body ? `<p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">${escapeHtmlContent(notification.body)}</p>` : ''}
+      ${options.emailDetail ? `<table role="presentation" cellpadding="0" cellspacing="0" style="width: 100%; margin: 16px 0 24px 0;"><tr><td style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; padding: 16px; background-color: #F7F7F8; border-left: 3px solid #61549A; border-radius: 6px;">${escapeHtmlContent(options.emailDetail)}</td></tr></table>` : ''}
+      ${actionHref ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin: 24px 0;"><tr><td style="text-align: center;"><a href="${escapeHtmlContent(actionHref)}" style="display: inline-block; background-color: #61549A; color: #ffffff; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 6px;">${escapeHtmlContent(options.actionLabel ?? 'Sign in')}</a></td></tr></table>` : ''}
+      <p style="color: #1C181D; font-family: 'Geologica', Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.6; margin: 24px 0 0 0;">
+        Best regards,<br/>
+        <strong>The Perks &amp; More Team</strong>
+      </p>
     `
+    return renderTemplate(notification.title, bodyHtml)
   }
 
   private stringifyMetadata(metadata?: Record<string, unknown>): Record<string, string> {

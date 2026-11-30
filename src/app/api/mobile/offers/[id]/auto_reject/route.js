@@ -15,6 +15,7 @@ import { generateRedemptionCode } from "@/lib/redemption-code";
 import { encodeMethod } from "@/lib/redemption-status";
 import { VIRTUAL_CARD_AUTO_VERIFY } from "@/lib/virtual-card";
 import { createAuditLog } from "@/services/audit-log.service";
+import { offerSupportsRedemptionType } from "@/lib/offers/channel";
 import {
   BUSINESS_NOTIFICATION_TEMPLATES,
   channels,
@@ -69,6 +70,7 @@ export async function POST(request, { params }) {
         redemption: {
           select: {
             redemptionType: true,
+            redemptionTypes: true,
             configuration: true,
             maxRedemptions: true,
             daysOfWeek: true,
@@ -79,7 +81,7 @@ export async function POST(request, { params }) {
     if (!offer) return fail("Offer not found", "NOT_FOUND", 404);
 
     const now = new Date();
-    if (offer.status !== "LIVE" || offer.startDate > now || offer.endDate <= now) {
+    if (offer.status !== "LIVE" || offer.startDate > now || (offer.endDate != null && offer.endDate <= now)) {
       return fail("This offer is no longer available.", "OFFER_UNAVAILABLE");
     }
     if (offer.merchant.status !== "ACTIVE" || offer.merchant.deletedAt) {
@@ -87,7 +89,7 @@ export async function POST(request, { params }) {
     }
 
     // ── 3. Correct redemption type ──────────────────────────────
-    if (offer.redemption?.redemptionType !== VIRTUAL_CARD_AUTO_VERIFY) {
+    if (!offerSupportsRedemptionType(offer.redemption, VIRTUAL_CARD_AUTO_VERIFY)) {
       return fail(
         "This offer does not support auto redemption.",
         "WRONG_REDEMPTION_TYPE",
@@ -115,14 +117,14 @@ export async function POST(request, { params }) {
       return fail("This offer has no code configured.", "CODE_NOT_CONFIGURED");
     }
     if (enteredCode.toUpperCase() !== expectedCode.toUpperCase()) {
-      void createAuditLog({
+      await createAuditLog({
         actorType: "employee",
         actorId: employee.id,
         action: "AUTO_REJECT_INVALID_CODE",
         entityType: "MERCHANT_OFFER",
         entityId: offer.id,
         metadata: { merchantId: offer.merchantId, loginSource: "mobile" },
-      }).catch(() => {});
+      });
       return fail("Invalid offer code", "INVALID_CODE");
     }
 
@@ -209,7 +211,7 @@ export async function POST(request, { params }) {
       },
     }).catch((e) => console.error("[AUTO_REJECT] notify failed", e));
 
-    void createAuditLog({
+    await createAuditLog({
       actorType: "employee",
       actorId: employee.id,
       action: `REDEMPTION_REJECTED_${VIRTUAL_CARD_AUTO_VERIFY}`,
@@ -222,7 +224,7 @@ export async function POST(request, { params }) {
         rejectionReason: redemption.rejectionReason,
         loginSource: "mobile",
       },
-    }).catch((e) => console.error("[AUTO_REJECT] audit failed", e));
+    });
 
     return NextResponse.json(
       {

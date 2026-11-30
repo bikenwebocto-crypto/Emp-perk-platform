@@ -43,7 +43,7 @@ export function revertCopy(name: string): ActionCopy {
     message: `Revert ${name} to an employee?`,
     impacts: [
       'They lose access to the web admin dashboard.',
-      'Their employee record is set to active, and they can use the mobile app again with their existing password.',
+      'Their employee record is set to active, and they can use the mobile app again, signing in with a one-time code sent to their email.',
       'Their admin record is kept as inactive history. If they are promoted again, it is reused.',
     ],
   }
@@ -58,7 +58,9 @@ export function disableAdminCopy(params: { name: string; hasEmployeeRecord?: boo
     ],
     note: params.hasEmployeeRecord
       ? 'They were promoted from an employee. Disabling does NOT give them mobile app access back. To make them an employee again, choose Revert to Employee after disabling.'
-      : undefined,
+      : params.hasEmployeeRecord === false
+        ? 'This admin was added directly and has no employee account, so they cannot be reverted to an employee.'
+        : undefined,
   }
 }
 
@@ -68,7 +70,9 @@ export function reactivateAdminCopy(params: { name: string; hasEmployeeRecord?: 
     impacts: ['They can sign in to the web admin dashboard again with their existing password.'],
     note: params.hasEmployeeRecord
       ? 'If you want them back as an employee instead, choose Revert to Employee rather than Reactivate.'
-      : undefined,
+      : params.hasEmployeeRecord === false
+        ? 'This admin was added directly and has no employee account, so they cannot be reverted to an employee.'
+        : undefined,
   }
 }
 
@@ -86,7 +90,7 @@ export function deactivateEmployeeCopy(name: string): ActionCopy {
 export function reactivateEmployeeCopy(name: string): ActionCopy {
   return {
     message: `Reactivate ${name}?`,
-    impacts: ['They can sign in to the mobile app and redeem offers again with their existing password.'],
+    impacts: ['They can sign in to the mobile app again with a one-time code sent to their email, and redeem offers.'],
   }
 }
 

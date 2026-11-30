@@ -26,7 +26,9 @@ export const ADMIN_ROLES = ['SUPER_ADMIN', 'ADMIN', 'SUPPORT_ADMIN', 'FINANCE_AD
 export type AdminRoleValue = (typeof ADMIN_ROLES)[number]
 
 /** Roles that can be assigned to anyone today (CONTENT_ADMIN is deprecated). */
-export const ACTIVE_ADMIN_ROLES = ['SUPER_ADMIN', 'ADMIN', 'SUPPORT_ADMIN', 'FINANCE_ADMIN'] as const
+// FINANCE_ADMIN is hidden for now (billing is not part of this model); the enum
+// value stays in ADMIN_ROLES so any existing rows keep working.
+export const ACTIVE_ADMIN_ROLES = ['SUPER_ADMIN', 'ADMIN', 'SUPPORT_ADMIN'] as const
 
 /**
  * Normalise an AdminUser.role string. A missing or unknown role returns null and
@@ -80,8 +82,8 @@ export function canAccessAccounts(actor: { adminRole?: string | null; isActive?:
  * SUPER_ADMIN → all active roles; ADMIN → everything except SUPER_ADMIN.
  */
 export function assignableRoles(actor: { adminRole?: string | null }): AdminRoleValue[] {
-  if (actor.adminRole === 'SUPER_ADMIN') return ['SUPER_ADMIN', 'ADMIN', 'SUPPORT_ADMIN', 'FINANCE_ADMIN']
-  if (actor.adminRole === 'ADMIN') return ['ADMIN', 'SUPPORT_ADMIN', 'FINANCE_ADMIN']
+  if (actor.adminRole === 'SUPER_ADMIN') return ['SUPER_ADMIN', 'ADMIN', 'SUPPORT_ADMIN']
+  if (actor.adminRole === 'ADMIN') return ['ADMIN', 'SUPPORT_ADMIN']
   return []
 }
 
@@ -137,8 +139,10 @@ export const USER_TYPE_FOR_PROFILE: Record<ProfileTypeValue, 'admin' | 'company_
 export const ADMIN_ROLE_PATHS: Record<AdminRoleValue, '*' | string[]> = {
   SUPER_ADMIN: '*',
   ADMIN: '*',
-  SUPPORT_ADMIN: ['/admin/complaints', '/admin/notifications'],
+  // '/admin/security': every admin picks their own MFA recovery approver.
+  SUPPORT_ADMIN: ['/admin/complaints', '/admin/notifications', '/admin/security'],
   FINANCE_ADMIN: [
+    '/admin/security',
     '/admin/analytics',
     '/admin/companies',
     '/admin/billing',
@@ -179,11 +183,51 @@ export function adminLandingPath(adminRole: string | null | undefined): string {
   return ADMIN_OVERVIEW_ROLES.includes(role) ? '/admin' : '/admin/complaints'
 }
 
+/**
+ * MFA recovery review is SUPER_ADMIN only (mirrors STANDARD_REVIEWER_ADMIN_ROLES
+ * in lib/mfa-recovery/constants), even though ADMIN otherwise opens every page.
+ */
+export const MFA_RECOVERY_PATHS = ['/admin/mfa-recovery']
+
+// ─────────────────────────────────────────────────────────────
+// Audit logs
+// ─────────────────────────────────────────────────────────────
+
+/** Roles that may open the audit log page and call its API. */
+export const AUDIT_LOG_ROLES = ['SUPER_ADMIN', 'ADMIN'] as const
+/** Roles that may read billing audit events. */
+export const BILLING_AUDIT_ROLES = ['SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN'] as const
+
+export const AUDIT_LOG_PATHS = ['/admin/audit-logs']
+export const AUDIT_LOG_API_PATHS = ['/api/admin/audit-logs']
+export const BILLING_AUDIT_API_PATHS = ['/api/admin/billing/audit']
+
+export function canReadAuditLogs(adminRole: string | null | undefined): boolean {
+  return (AUDIT_LOG_ROLES as readonly string[]).includes(normaliseAdminRole(adminRole) ?? '')
+}
+
+export function canReadBillingAudit(adminRole: string | null | undefined): boolean {
+  return (BILLING_AUDIT_ROLES as readonly string[]).includes(normaliseAdminRole(adminRole) ?? '')
+}
+
+/** Admin pages intentionally unavailable across every admin role. */
+export const BLOCKED_ADMIN_PATHS = [
+  '/admin/settings/login-branding',
+] as const
+
+/** Admin APIs intentionally unavailable across every admin role. */
+export const BLOCKED_ADMIN_API_PATHS = [
+  '/api/admin/settings/login-branding',
+] as const
+
 /** Can an admin with this AdminRole open this /admin path? Unknown role → false. */
 export function canAdminAccessPath(adminRole: string | null | undefined, pathname: string): boolean {
   const role = normaliseAdminRole(adminRole)
   if (!role) return false
+  if (BLOCKED_ADMIN_PATHS.some((p) => matches(pathname, p))) return false
   if (ACCOUNTS_PATHS.some((p) => matches(pathname, p))) return canAccessAccounts({ adminRole: role })
+  if (MFA_RECOVERY_PATHS.some((p) => matches(pathname, p))) return role === 'SUPER_ADMIN'
+  if (AUDIT_LOG_PATHS.some((p) => matches(pathname, p))) return canReadAuditLogs(role)
   if (pathname === '/admin') return ADMIN_OVERVIEW_ROLES.includes(role)
   const allowed = ADMIN_ROLE_PATHS[role]
   return allowed === '*' || allowed.some((p) => matches(pathname, p))
@@ -234,6 +278,8 @@ export function canAdminDo(adminRole: string | null | undefined, action: TicketA
 export const SUPPORT_ADMIN_API_ALLOWLIST = [
   '/api/admin/sidebar-counts',
   '/api/admin/notifications',
+  // Every admin account configures its own MFA recovery approver.
+  '/api/admin/security/recovery-approver',
 ] as const
 
 /**
@@ -246,6 +292,9 @@ export const SUPPORT_ADMIN_API_ALLOWLIST = [
 export function canAdminCallApi(adminRole: string | null | undefined, pathname: string): boolean {
   const role = normaliseAdminRole(adminRole)
   if (!role) return false
+  if (BLOCKED_ADMIN_API_PATHS.some((p) => matches(pathname, p))) return false
+  if (AUDIT_LOG_API_PATHS.some((p) => matches(pathname, p))) return canReadAuditLogs(role)
+  if (BILLING_AUDIT_API_PATHS.some((p) => matches(pathname, p))) return canReadBillingAudit(role)
   if (role !== 'SUPPORT_ADMIN') return true
   if (pathname.startsWith('/api/admin/notifications/announce')) return false
   return SUPPORT_ADMIN_API_ALLOWLIST.some((p) => matches(pathname, p))

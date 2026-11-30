@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getCurrentUser } from '@/lib/supabase/server'
 import { createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
-import { channels, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service'
+import * as mail from '@/emails/templates/merchant'
+import type { MerchantEmail } from '@/emails/templates/merchant'
+import { merchantEmailBase } from '@/lib/merchant-emails'
+import { channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service'
 
 function unauthorized() {
   return NextResponse.json(
@@ -42,6 +45,8 @@ export async function PATCH(
   try {
     const user = await getCurrentUser()
     if (!user || user.userType !== 'admin') return unauthorized()
+    if (!user.profileId) return unauthorized()
+    const adminId = user.profileId
 
     const { id } = await params
     const body = await request.json()
@@ -52,6 +57,7 @@ export async function PATCH(
     const existing = await prisma.merchant.findUnique({ where: { id } })
     if (!existing || existing.deletedAt) return notFound('Merchant')
 
+    const reason = typeof body?.reason === 'string' && body.reason.trim() ? body.reason.trim() : null
     const data: Record<string, unknown> = {}
     let auditLabel = ''
     let auditChanges: Record<string, unknown> = {}
@@ -84,11 +90,11 @@ export async function PATCH(
         break
       }
       case 'suspend': {
-        const reason = typeof body?.reason === 'string' ? body.reason.trim() : null
+        if (!reason) return badRequest('reason is required to suspend a merchant')
         data.status = 'SUSPENDED'
-        data.rejectionReason = reason ?? existing.rejectionReason
+        data.rejectionReason = reason
         auditLabel = 'MERCHANT_SUSPENDED'
-        auditChanges = { reason: reason ?? 'No reason provided' }
+        auditChanges = { from: existing.status, to: 'SUSPENDED', reason }
         break
       }
       case 'activate': {
@@ -101,62 +107,120 @@ export async function PATCH(
         break
       }
       case 'pause': {
+        if (!reason) return badRequest('reason is required to pause a merchant')
         data.status = 'PAUSED'
         auditLabel = 'MERCHANT_PAUSED'
-        auditChanges = { status: 'PAUSED' }
+        auditChanges = { from: existing.status, to: 'PAUSED', reason }
         break
       }
       default:
         return badRequest(`Unknown action: ${action}`)
     }
 
-    if (data.status && data.status !== existing.status) {
-      await prisma.merchantStatusHistory.create({
-        data: {
-          merchantId: id,
-          fromStatus: existing.status,
-          toStatus: data.status as any,
-          changedBy: user.id,
-          changedByType: 'admin',
-          reason: typeof body?.reason === 'string' ? body.reason : null,
+    const updated = await prisma.$transaction(async (tx) => {
+      if (data.status && data.status !== existing.status) {
+        await tx.merchantStatusHistory.create({
+          data: {
+            merchantId: id,
+            fromStatus: existing.status,
+            toStatus: data.status as any,
+            changedBy: adminId,
+            changedByType: 'admin',
+            reason,
+          },
+        })
+      }
+
+      const result = await tx.merchant.update({
+        where: { id },
+        data: data as any,
+        select: {
+          id: true,
+          businessName: true,
+          status: true,
+          isFeatured: true,
+          isHomepageMerchant: true,
+          displayPriority: true,
+          accountId: true,
         },
       })
-    }
 
-    const updated = await prisma.merchant.update({
-      where: { id },
-      data: data as any,
-      select: {
-        id: true,
-        businessName: true,
-        status: true,
-        isFeatured: true,
-        isHomepageMerchant: true,
-        displayPriority: true,
-      },
+      const nextAccountStatus =
+        result.status === 'ACTIVE'
+          ? 'ACTIVE'
+          : result.status === 'PAUSED'
+            ? 'INACTIVE'
+            : result.status === 'SUSPENDED' || result.status === 'ARCHIVED' || result.status === 'REJECTED'
+              ? 'SUSPENDED'
+              : result.status === 'PENDING'
+                ? 'PENDING'
+                : undefined
+
+      if (result.accountId && nextAccountStatus) {
+        await tx.account.update({
+          where: { authUserId: result.accountId },
+          data: { status: nextAccountStatus },
+        })
+      }
+
+      await createAuditLog(
+        fromCurrentUser(user, auditLabel, 'merchant', id, {
+          changes: auditChanges,
+        }),
+        tx,
+      )
+
+      return result
     })
 
-    await createAuditLog(
-      fromCurrentUser(user, auditLabel, 'merchant', id, {
-        changes: auditChanges,
-      }),
-    )
-
-    if (action === 'suspend' || action === 'activate') {
+    const emailWarnings: string[] = []
+    const statusChanged = updated.status !== existing.status
+    if (statusChanged && (action === 'suspend' || action === 'activate' || action === 'pause')) {
       const suspended = action === 'suspend'
-      await publishBusinessNotification({
-        type: suspended ? 'COMPANY_DISABLED' : 'MERCHANT_APPROVED',
-        title: suspended ? `Merchant suspended: ${existing.businessName}` : `Merchant reactivated: ${existing.businessName}`,
-        message: suspended
-          ? 'Your merchant account has been suspended. Contact support for details.'
-          : 'Your merchant account has been reactivated.',
-        priority: suspended ? 'URGENT' : 'HIGH',
+      const content = {
+        suspend: {
+          title: `Merchant suspended: ${existing.businessName}`,
+          message: 'Your merchant account has been suspended. Your offers are no longer visible. Contact support for details.',
+          priority: 'URGENT' as const,
+        },
+        pause: {
+          title: `Merchant account paused: ${existing.businessName}`,
+          message: 'Your merchant account has been paused. Your offers are hidden from employees until it is reactivated. Contact support for details.',
+          priority: 'HIGH' as const,
+        },
+        activate: {
+          title: `Merchant reactivated: ${existing.businessName}`,
+          message: 'Your merchant account is active again. Sign in to manage your offers.',
+          priority: 'HIGH' as const,
+        },
+      }[action]
+
+      // Spec emails: M-19 suspended, M-17 paused, M-20 suspension lifted, M-18 listing live again.
+      const base = await merchantEmailBase(id)
+      const now = new Date()
+      const why = reason ?? 'Not provided'
+      let email: MerchantEmail | null = null
+      if (action === 'suspend') email = mail.m19AccountSuspended({ ...base, date: now, reason: why })
+      else if (action === 'pause') email = mail.m17ListingPaused({ ...base, date: now, reason: why })
+      else if (existing.status === 'SUSPENDED') {
+        const liveEvergreen = await prisma.merchantOffer.count({
+          where: { merchantId: id, deletedAt: null, status: 'LIVE', isForever: true },
+        })
+        email = mail.m20SuspensionLifted({ ...base, date: now, hasLiveEvergreen: liveEvergreen > 0 })
+      } else if (existing.status === 'PAUSED') email = mail.m18ListingLiveAgain({ ...base, date: now })
+
+      emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
+        email,
+        type: action === 'activate' ? 'SYSTEM' : 'COMPANY_DISABLED',
+        ...content,
         recipients: [{ role: 'merchant', id }],
         channels: channels('IN_APP', 'PUSH', 'EMAIL'),
         referenceType: 'merchant',
         referenceId: id,
-        metadata: { previousStatus: existing.status, status: updated.status, reason: body?.reason ?? null },
-      })
+        metadata: { previousStatus: existing.status, status: updated.status, reason },
+        emailDetail: reason ? `Reason: ${reason}` : null,
+        ...(action === 'activate' ? { actionUrl: '/login', actionLabel: 'Sign in' } : {}),
+      })))
       if (suspended) {
         await publishBusinessToAdmins({
           type: 'COMPANY_DISABLED',
@@ -166,7 +230,7 @@ export async function PATCH(
           channels: channels('IN_APP', 'PUSH', 'EMAIL'),
           referenceType: 'merchant',
           referenceId: id,
-          metadata: { previousStatus: existing.status, reason: body?.reason ?? null },
+          metadata: { previousStatus: existing.status, reason },
         })
       }
     }
@@ -175,6 +239,7 @@ export async function PATCH(
       success: true,
       data: updated,
       message: `Merchant ${action} updated successfully`,
+      emailWarnings,
     })
   } catch (error) {
     return internalError(error)

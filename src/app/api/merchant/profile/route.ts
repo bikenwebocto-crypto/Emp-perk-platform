@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { getCurrentUser } from '@/lib/supabase/server'
 import { getMerchantFromSession } from '@/lib/merchant-session'
 import { createAuditLog } from '@/services/audit-log.service'
+import { channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service'
 import { createPerfTimer } from '@/lib/perf'
 import { deleteImage } from '@/lib/upload/image'
 import { mergeSocialLinks, validateSocialLinks } from '@/lib/social-links'
@@ -44,7 +45,7 @@ const IMMEDIATE_FIELDS = [
   'tags',
 ] as const
 
-const APPROVAL_FIELDS = ['businessName', 'categoryId', 'logoUrl'] as const
+const APPROVAL_FIELDS = ['businessName', 'logoUrl'] as const
 
 type ImmediateField = (typeof IMMEDIATE_FIELDS)[number]
 type ApprovalField = (typeof APPROVAL_FIELDS)[number]
@@ -66,7 +67,7 @@ export async function GET() {
       where: { id: merchant.id },
       include: {
          account: { select: { email: true } },  
-        category: { select: { id: true, name: true, slug: true } },
+        category: { select: { id: true, name: true, slug: true, isActive: true } },
         // _count: { select: { offers: true, branches: true, redemptions: true } },
       },
     })
@@ -79,7 +80,6 @@ export async function GET() {
     timer.section('Serialization')
     timer.point('NextResponse.json')
     timer.end()
-    console.log(" ** profile data ** ", profileData)
     return NextResponse.json({ success: true, data: profileData })
   } catch (error) {
     timer.end()
@@ -100,7 +100,7 @@ export async function PATCH(request: NextRequest) {
 
     const body = await request.json()
     const {
-      businessName, categoryId, logoUrl, contactName, contactPhone,
+      businessName, logoUrl, contactName, contactPhone,
       description, website, coverImageUrl, socialLinks, businessHours, tags, changeReason,
     } = body
 
@@ -163,6 +163,7 @@ export async function PATCH(request: NextRequest) {
     // Track old cover image for cleanup after successful DB update
     const oldCoverUrl = before.coverImageUrl
 
+    let changeRequestCreated = false
     await prisma.$transaction(async (tx) => {
       if (hasImmediateChanges) {
         timer.point('merchant.update (immediate fields)')
@@ -182,14 +183,45 @@ export async function PATCH(request: NextRequest) {
         entityId: merchant.id,
         changes: { before: beforeSnapshot, after: afterSnapshot } as any,
         metadata: { hasApprovalChanges },
-      })
+      }, tx)
 
       if (hasApprovalChanges) {
         timer.point('actionQueueItem.findFirst')
-        const existing = await tx.actionQueueItem.findFirst({
+        // Branch-location requests share the PROFILE_EDIT_REQUEST type (they carry
+        // metadata.branchId) — they must not block a profile request.
+        const openItems = await tx.actionQueueItem.findMany({
           where: { referenceId: merchant.id, referenceType: 'merchant', type: 'PROFILE_EDIT_REQUEST', status: 'PENDING' },
+          orderBy: { createdAt: 'desc' },
         })
-        if (!existing) {
+        const existing = openItems.find((i) => !(i.metadata as Record<string, unknown> | null)?.branchId)
+
+        if (existing) {
+          // Merge the new request into the open one instead of dropping it.
+          const prev = (existing.metadata as Record<string, any> | null) ?? {}
+          const approvalFields = [
+            ...new Set([
+              ...((prev.approvalFields as string[] | undefined) ?? []),
+              ...(APPROVAL_FIELDS as readonly string[]).filter((f) => f in afterSnapshot),
+            ]),
+          ]
+          const requestedFields = { ...(prev.requestedFields ?? {}), ...afterSnapshot }
+          const originalValues = { ...beforeSnapshot, ...(prev.originalValues ?? {}) }
+          timer.point('actionQueueItem.update (merge into open request)')
+          await tx.actionQueueItem.update({
+            where: { id: existing.id },
+            data: {
+              description: `Merchant ${merchant.businessName} requested changes to: ${approvalFields.join(', ')}. Reason: ${changeReason}`,
+              metadata: { ...prev, requestedFields, originalValues, approvalFields, reason: changeReason } as any,
+            },
+          })
+          await createAuditLog({
+            actorType: 'merchant', actorId: merchant.id, action: 'PROFILE_CHANGE_REQUESTED',
+            entityType: 'merchant', entityId: merchant.id,
+            changes: { before: beforeSnapshot, after: afterSnapshot } as any,
+            metadata: { changeReason, mergedInto: existing.id },
+          }, tx)
+          changeRequestCreated = true
+        } else {
           timer.point('actionQueueItem.create')
           await tx.actionQueueItem.create({
             data: {
@@ -210,10 +242,37 @@ export async function PATCH(request: NextRequest) {
             entityType: 'merchant', entityId: merchant.id,
             changes: { before: beforeSnapshot, after: afterSnapshot } as any,
             metadata: { changeReason },
-          })
+          }, tx)
+          changeRequestCreated = true
         }
       }
     })
+
+    let emailWarnings: string[] = []
+    if (changeRequestCreated) {
+      const fields = (APPROVAL_FIELDS as readonly string[]).filter((f) => f in afterSnapshot).join(', ')
+      emailWarnings = collectEmailWarnings(await publishBusinessNotification({
+        type: 'PROFILE_UPDATED',
+        title: `Profile change submitted: ${merchant.businessName}`,
+        message: 'We received your profile change request. It will be reviewed by our team and you will be notified of the outcome.',
+        priority: 'NORMAL',
+        recipients: [{ role: 'merchant', id: merchant.id }],
+        channels: channels('IN_APP', 'EMAIL'),
+        referenceType: 'merchant',
+        referenceId: merchant.id,
+        metadata: { fields, changeReason },
+        emailDetail: `Requested changes: ${fields}`,
+      }))
+      await publishBusinessToAdmins({
+        type: 'PROFILE_UPDATED',
+        title: `Profile change request: ${merchant.businessName}`,
+        message: `Requested changes: ${fields}`,
+        priority: 'NORMAL',
+        channels: channels('IN_APP'),
+        referenceType: 'merchant',
+        referenceId: merchant.id,
+      })
+    }
 
     // Clean up old images after successful DB update (immediate fields only)
     if (hasImmediateChanges && coverImageUrl !== undefined && oldCoverUrl && coverImageUrl !== oldCoverUrl) {
@@ -224,7 +283,7 @@ export async function PATCH(request: NextRequest) {
     const updated = await prisma.merchant.findUnique({
       where: { id: merchant.id },
       include: {
-        category: { select: { id: true, name: true, slug: true } },
+        category: { select: { id: true, name: true, slug: true, isActive: true } },
         _count: { select: { offers: true, branches: true, redemptions: true } },
       },
     })
@@ -239,6 +298,7 @@ export async function PATCH(request: NextRequest) {
       message: hasApprovalChanges
         ? 'Profile updated. Sensitive changes are pending admin approval.'
         : 'Profile updated successfully.',
+      emailWarnings,
     })
   } catch (error) {
     timer.end()

@@ -81,7 +81,7 @@ export function OfferStrengthIndicator({ discountValue, offerType, categoryId, m
       </div>
 
       <div className="text-xs text-muted-foreground pt-1 border-t">
-        <span>Category avg: ${categoryAvg.toFixed(2)} &middot; </span>
+        <span>Category avg: €{categoryAvg.toFixed(2)} &middot; </span>
         <span className={discountValue > categoryAvg ? 'text-green-600' : discountValue < categoryAvg ? 'text-red-600' : ''}>
           {comparison}
         </span>
@@ -99,7 +99,7 @@ export function OfferStrengthIndicator({ discountValue, offerType, categoryId, m
           <div className="flex justify-between">
             <span>Savings per order:</span>
             <span className="font-medium text-foreground">
-              up to ${discountMax.toFixed(2)}
+              up to €{discountMax.toFixed(2)}
             </span>
           </div>
         </div>

@@ -6,9 +6,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { PageHeader } from '@/components/shared/page-header'
-import { useTablePagination } from '@/hooks/use-table-pagination'
 import { Plus, AlertTriangle } from 'lucide-react'
 import { PRIORITY_STYLES } from '@/features/complaints/constants'
+import type { SortDir } from '@/hooks/use-table-sort'
+import { SortableTh } from '@/components/shared/sortable-th'
+import { TablePagination } from '@/components/shared/table-pagination'
 
 interface Complaint {
   id: string
@@ -55,16 +57,29 @@ const CATEGORY_LABELS: Record<string, string> = {
 }
 
 export default function MerchantComplaintsPage() {
-  const { page, setPage, pageSize, resetPage } = useTablePagination({ defaultPageSize: 10 })
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const resetPage = () => setPage(1)
   const [statusFilter, setStatusFilter] = useState('')
+  const [sortKey, setSortKey] = useState<string | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>('desc')
+
+  // Click cycles asc -> desc -> off (default: newest first)
+  const toggleSort = (key: string) => {
+    if (sortKey !== key) { setSortKey(key); setSortDir('asc') }
+    else if (sortDir === 'asc') setSortDir('desc')
+    else setSortKey(null)
+    resetPage()
+  }
 
   const params = useMemo(() => {
     const p = new URLSearchParams()
     p.set('page', String(page))
     p.set('pageSize', String(pageSize))
     if (statusFilter) p.set('status', statusFilter)
+    if (sortKey) { p.set('sortBy', sortKey); p.set('sortDir', sortDir) }
     return p
-  }, [page, pageSize, statusFilter])
+  }, [page, pageSize, statusFilter, sortKey, sortDir])
 
   const { data, isLoading } = useQuery({
     queryKey: ['merchant-complaints', params.toString()],
@@ -78,16 +93,17 @@ export default function MerchantComplaintsPage() {
 
   const complaints = data?.data ?? []
   const meta = data?.meta
+  const sortProps = { activeKey: sortKey, dir: sortDir, onSort: toggleSort }
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Complaints"
-        description="Complaints filed against your offers"
+        title="Support"
+        description="Complaints about your offers and your support requests"
         actions={
           <Link href="/merchant/complaints/new">
             <Button>
-              <Plus className="mr-1 h-4 w-4" /> File Application Support
+              <Plus className="mr-1 h-4 w-4" /> New Ticket
             </Button>
           </Link>
         }
@@ -116,7 +132,14 @@ export default function MerchantComplaintsPage() {
           <CardContent className="flex flex-col items-center justify-center py-12 text-center">
             <AlertTriangle className="mb-2 h-8 w-8 text-muted-foreground/50" />
             <p className="text-sm font-medium">No complaints found</p>
-            <p className="mt-1 text-xs text-muted-foreground">No complaints have been filed against your offers yet.</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {statusFilter ? 'No complaints match this status. Try another filter.' : 'No complaints have been filed against your offers yet.'}
+            </p>
+            {statusFilter && (
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => { setStatusFilter(''); resetPage() }}>
+                Clear filter
+              </Button>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -125,14 +148,13 @@ export default function MerchantComplaintsPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/30 text-left text-xs font-medium uppercase text-muted-foreground">
-                  <th className="px-4 py-3">Employee</th>
+                  <SortableTh label="Date" sortKey="createdAt" {...sortProps} className="px-4 py-3" />
                   {/* <th className="px-4 py-3">Company</th> */}
-                  <th className="px-4 py-3">Offer</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3">Category</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Priority</th>
-                  <th className="px-4 py-3">Date</th>
+                  <SortableTh label="Offer" sortKey="offer" {...sortProps} className="px-4 py-3" />
+                  <SortableTh label="Type" sortKey="type" {...sortProps} className="px-4 py-3" />
+                  <SortableTh label="Category" sortKey="category" {...sortProps} className="px-4 py-3" />
+                  <SortableTh label="Status" sortKey="status" {...sortProps} className="px-4 py-3" />
+                  <SortableTh label="Priority" sortKey="priority" {...sortProps} className="px-4 py-3" />
                 </tr>
               </thead>
               <tbody>
@@ -142,14 +164,14 @@ export default function MerchantComplaintsPage() {
                     className="cursor-pointer border-b transition-colors last:border-0 hover:bg-muted/50"
                     onClick={() => window.location.href = `/merchant/complaints/${c.id}`}
                   >
-                    <td className="px-4 py-3 font-medium">{c.employee?.firstName} {c.employee?.lastName}</td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{new Date(c.createdAt).toLocaleDateString('en-GB')}</td>
                     {/* <td className="px-4 py-3 text-muted-foreground">{c.company?.name ?? '—'}</td> */}
                     <td className="px-4 py-3">{c.offer?.title ?? '—'}</td>
                     <td className="px-4 py-3 capitalize">{c.complaintType?.replace(/_/g, ' ').toLowerCase()}</td>
                     <td className="px-4 py-3 capitalize">{c.category ? (CATEGORY_LABELS[c.category] ?? c.category) : '—'}</td>
                     <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLES[c.status] ?? ''}`}>
-                        {c.status.replace(/_/g, ' ')}
+                        {c.status.replace(/_/g, ' ').toLowerCase().replace(/^./, (ch) => ch.toUpperCase())}
                       </span>
                     </td>
                     <td className="px-4 py-3">
@@ -157,27 +179,21 @@ export default function MerchantComplaintsPage() {
                         {c.priority}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground">{new Date(c.createdAt).toLocaleDateString()}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
 
-          {meta && meta.totalPages > 1 && (
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-xs text-muted-foreground">
-                Page {page} of {meta.totalPages} ({meta.total} total)
-              </span>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                  Previous
-                </Button>
-                <Button variant="outline" size="sm" disabled={page >= meta.totalPages} onClick={() => setPage((p) => Math.min(meta.totalPages, p + 1))}>
-                  Next
-                </Button>
-              </div>
-            </div>
+          {meta && (
+            <TablePagination
+              page={page}
+              pageSize={pageSize}
+              total={meta.total}
+              totalPages={meta.totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={(n) => { setPageSize(n); resetPage() }}
+            />
           )}
         </>
       )}

@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { inviteAuthUser, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
-import { buildAuditData, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
+import { buildAuditDataWithContext, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { authorizeBulkCompany, bulkRowsSchema, errorResponse } from '@/lib/employees/bulk-request'
 import { splitName, validateBulkRows, type ValidatedBulkRow } from '@/lib/employees/bulk-validate'
+import { emailService } from '@/lib/email/email'
+import { c06EmployeesAdded } from '@/emails/templates'
 
 // Stay well inside the PgBouncer pool.
 const CONCURRENCY = 5
@@ -98,7 +100,7 @@ export async function POST(request: NextRequest) {
             },
           })
           await tx.auditLog.create({
-            data: buildAuditData(
+            data: await buildAuditDataWithContext(
               fromCurrentUser(user, 'EMPLOYEE_CREATED', 'employee', pkId, {
                 changes: { email, companyId, department: row.department || null },
                 metadata: { source: 'bulk_upload', sourceRow: row.sourceRow ?? null },
@@ -131,6 +133,21 @@ export async function POST(request: NextRequest) {
         },
       }),
     )
+
+    // C-06 is one summary per completed batch; individual employee invites
+    // are sent earlier as each employee is created.
+    if (created > 0 && company) {
+      const admins = await prisma.companyAdmin.findMany({
+        where: { companyId, isActive: true },
+        include: { account: { select: { email: true } } },
+      })
+      const recipients = admins.map((admin) => admin.account?.email).filter((email): email is string => Boolean(email))
+      if (recipients.length) {
+        const email = c06EmployeesAdded({ companyName: company.name, addedCount: created, skippedCount: summary.failed })
+        const sent = await emailService.sendEmail({ to: recipients, subject: email.subject, html: email.html })
+        if (!sent.success) console.error('Employee batch summary email failed:', sent.error)
+      }
+    }
 
     return NextResponse.json({ success: true, data: { summary, results } })
   } catch (error) {

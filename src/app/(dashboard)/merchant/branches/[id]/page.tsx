@@ -27,6 +27,8 @@ import {
   BRANCH_DISPLAY_TYPE_STYLES,
   getBranchDisplayType,
   formatOpeningHours,
+  isOnlineBranch,
+  isPhysicalBranch,
 } from '@/lib/branch-helpers'
 import { GoogleMap, useJsApiLoader } from '@react-google-maps/api'
 import type { BranchStatus } from '@/types'
@@ -144,8 +146,12 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
   async function handleToggleStatus() {
     const newStatus: BranchStatus = isActive ? 'INACTIVE' : 'ACTIVE'
     try {
-      await updateBranch.mutateAsync({ status: newStatus })
-      showToast({ type: 'success', title: `Branch ${newStatus.toLowerCase()}` })
+      const result = await updateBranch.mutateAsync({ status: newStatus })
+      showToast({
+        type: 'success',
+        title: `Branch ${newStatus.toLowerCase()}`,
+        description: result?.evergreenCoverage ? result.message : undefined,
+      })
     } catch (e: any) {
       showToast({ type: 'error', title: 'Action failed', description: e.message })
     }
@@ -154,10 +160,10 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
   async function handleDelete() {
     try {
       await deleteBranch.mutateAsync(id)
-      showToast({ type: 'success', title: 'Branch closed' })
+      showToast({ type: 'success', title: 'Branch deleted' })
       router.push('/merchant/branches')
     } catch (e: any) {
-      showToast({ type: 'error', title: 'Failed to close branch', description: e.message })
+      showToast({ type: 'error', title: 'Failed to delete branch', description: e.message })
     }
     setConfirmDelete(false)
   }
@@ -230,12 +236,40 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
             className="text-destructive"
             onClick={() => setConfirmDelete(true)}
             disabled={deleteBranch.isPending || totalBranches <= 1}
-            title={totalBranches <= 1 ? 'You must keep at least one branch' : 'Close this branch'}
+            title={totalBranches <= 1 ? 'You must keep at least one branch' : 'Delete this branch'}
           >
-            <Trash2 className="mr-1 h-4 w-4" />Close
+            <Trash2 className="mr-1 h-4 w-4" />Delete
           </Button>
         </div>
       </div>
+
+      {branch.evergreenCoverage && (
+        <div
+          role="status"
+          className={`rounded-md border p-3 text-sm ${
+            branch.evergreenCoverage === 'COVERED'
+              ? 'border-green-300 bg-green-50 text-green-900 dark:border-green-800 dark:bg-green-950/40 dark:text-green-200'
+              : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+          }`}
+        >
+          {branch.evergreenCoverage === 'COVERED' ? (
+            <>
+              <span className="font-medium">Covered by your live Evergreen offer</span> &quot;{branch.liveEvergreen?.title}&quot;.
+              {branch.isActive && branch.status === 'ACTIVE'
+                ? ' This branch is shown in the employee app.'
+                : ' Activate the branch to show it in the employee app.'}
+            </>
+          ) : branch.evergreenCoverage === 'NOT_COVERED' ? (
+            <>
+              <span className="font-medium">Not covered</span> by your live Evergreen offer &quot;{branch.liveEvergreen?.title}&quot;, so this branch is hidden from the employee app. Replace your Evergreen offer to include it (needs admin approval).
+            </>
+          ) : (
+            <>
+              <span className="font-medium">No live Evergreen offer.</span> This branch will show in the employee app once your Evergreen offer is approved and live.
+            </>
+          )}
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -250,7 +284,7 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
                 <p className="text-xs text-muted-foreground">Branch Type</p>
                 <p className="font-medium">{BRANCH_TYPE_LABELS[branch.branchType as keyof typeof BRANCH_TYPE_LABELS]}</p>
               </div>
-              {branch.branchType === 'ONLINE' && (
+              {isOnlineBranch(branch.branchType) && (
                 <>
                   <div>
                     <p className="text-xs text-muted-foreground">Coverage</p>
@@ -262,6 +296,14 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
                         : 'Pure digital (no delivery)'}
                     </p>
                   </div>
+                  {branch.websiteUrl && (
+                    <div className="sm:col-span-2">
+                      <p className="text-xs text-muted-foreground">Website</p>
+                      <a href={branch.websiteUrl} target="_blank" rel="noreferrer" className="font-medium text-primary hover:underline break-all">
+                        {branch.websiteUrl}
+                      </a>
+                    </div>
+                  )}
                   {branch.addressLine1 && (
                     <div className="sm:col-span-2">
                       <p className="text-xs text-muted-foreground">Origin Address</p>
@@ -271,7 +313,7 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
                   )}
                 </>
               )}
-              {branch.branchType === 'IN_STORE' && (
+              {isPhysicalBranch(branch.branchType) && (
                 <div className="sm:col-span-2">
                   <p className="text-xs text-muted-foreground">Address</p>
                   <p>{branch.addressLine1}{branch.addressLine2 ? `, ${branch.addressLine2}` : ''}</p>
@@ -348,7 +390,7 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
         </Card>
       </div>
 
-      {branch.branchType === 'IN_STORE' && branch.latitude && branch.longitude && (
+      {isPhysicalBranch(branch.branchType) && branch.latitude && branch.longitude && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -458,7 +500,7 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
           className="mt-3"
           variant="warning"
           title="Branch limit"
-          description="You must keep at least one branch. Closing is disabled until you add another."
+          description="You must keep at least one branch. Delete is disabled until you add another."
           icon={AlertTriangle}
           onClose={() => setShowMinBranchesAlert(false)}
         />
@@ -466,9 +508,9 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
 
       <ConfirmDialog
         open={confirmDelete}
-        title="Close this branch?"
-        message={`${branch.name} will be closed and archived. You can re-open it from the inactive filter, but it will no longer appear in employee search.`}
-        confirmLabel="Close Branch"
+        title="Delete this branch?"
+        message={`${branch.name} will be removed and will no longer appear in employee search. A branch with redemption history cannot be deleted: deactivate it instead.`}
+        confirmLabel="Delete Branch"
         loading={deleteBranch.isPending}
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(false)}

@@ -1,9 +1,10 @@
 'use client'
 
+import { branchSetupStatus, countActiveBranches } from "@/lib/offers/channel"
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { skipToken, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { cn } from '@/utils/cn'
 import { merchantDashboardKeys } from '@/hooks/queries/use-merchants'
 import { useNewLeadCount } from '@/hooks/queries/use-leads'
@@ -13,10 +14,10 @@ import { Button } from '@/components/ui/button'
 import { LoadingButton } from '@/components/ui/loading-button'
 import { Loader2 } from 'lucide-react'
 import {
-  LayoutDashboard, Store, Users, FileText, BarChart3, Settings, CreditCard,
+  LayoutDashboard, Store, Users, FileText, BarChart3, Settings,
   ShoppingBag, MapPin, Gift, Building2, UserCircle, Bell, Upload, LogOut,
-  Zap, Search, RefreshCw, Bookmark, Palette, Trash2, Lightbulb, Tags, Inbox, KeyRound,
-  CalendarClock,
+  Zap, Bookmark, Palette, Trash2, Lightbulb, Inbox, UserCog,
+  CalendarClock, ShieldAlert, ShieldCheck, UserCheck, Tags, ScrollText,
 } from 'lucide-react'
 import { canAdminAccessPath } from '@/lib/access/account-access'
 import { supabase } from '@/lib/supabase/client'
@@ -48,24 +49,25 @@ const navConfig: Record<string, NavItem[]> = {
   admin: [
     { label: 'Overview', href: '/admin', icon: LayoutDashboard, exact: true },
     { label: 'Action Queue', href: '/admin/action-queue', icon: Zap },
-    { label: 'Replacement Reviews', href: '/admin/offers/replacements', icon: RefreshCw },
     { label: 'Recycle Bin', href: '/admin/offers/deleted', icon: Trash2 },
     { label: 'Analytics', href: '/admin/analytics', icon: BarChart3 },
     { label: 'Merchants', href: '/admin/merchants', icon: Store },
     { label: 'Merchant Suggestions', href: '/admin/merchant-suggestions', icon: Lightbulb },
     { label: 'Demo Bookings', href: '/admin/demo-bookings', icon: CalendarClock },
-    { label: 'Categories', href: '/admin/categories', icon: Tags },
     { label: 'Stores', href: '/admin/stores', icon: MapPin },
+    { label: 'Categories', href: '/admin/categories', icon: Tags },
     { label: 'Companies', href: '/admin/companies', icon: Building2 },
     { label: 'Leads', href: '/admin/leads', icon: Inbox },
     { label: 'Employees', href: '/admin/employees', icon: Users },
     { label: 'CSV Uploads', href: '/admin/csv-uploads', icon: Upload },
-    { label: 'Audit Logs', href: '/admin/audit-logs', icon: Search },
     { label: 'Tickets', href: '/admin/complaints', icon: FileText },
     { label: 'Banners', href: '/admin/banners', icon: Palette },
     { label: 'Notifications', href: '/admin/notifications', icon: Bell },
-    { label: 'Login Branding', href: '/admin/settings/login-branding', icon: Palette },
-    { label: 'Accounts', href: '/admin/accounts', icon: KeyRound },
+    { label: 'Platform Team', href: '/admin/accounts', icon: UserCog },
+    { label: 'Audit Logs', href: '/admin/audit-logs', icon: ScrollText },
+    { label: 'MFA Recovery', href: '/admin/mfa-recovery', icon: ShieldAlert },
+    { label: 'Recovery Approvals', href: '/admin/recovery-approvals', icon: ShieldCheck },
+    { label: 'S-Admin Recovery', href: '/admin/security/recovery-approver', icon: UserCheck },
     // { label: 'Theme Customizer', href: '/admin/themes/customize', icon: Palette },
   ],
   merchant: [
@@ -75,9 +77,8 @@ const navConfig: Record<string, NavItem[]> = {
     { label: 'Branches', href: '/merchant/branches', icon: MapPin },
     { label: 'Redemptions', href: '/merchant/redemptions', icon: ShoppingBag },
     // { label: 'Issues', href: '/merchant/issues', icon: FileText },
-    { label: 'Tickets', href: '/merchant/complaints', icon: FileText },
-    { label: 'Banners', href: '/merchant/banners', icon: Palette },
-    { label: 'Profile', href: '/merchant/profile', icon: Store },
+    { label: 'Support', href: '/merchant/complaints', icon: FileText },
+    { label: 'Profile', href: '/merchant/profile', icon: Store, exact: true },
     { label: 'Store Map', href: '/merchant/profile/store-map', icon: MapPin },
     { label: 'Notifications', href: '/merchant/notifications', icon: Bell },
     { label: 'Settings', href: '/merchant/settings', icon: Settings },
@@ -86,9 +87,7 @@ const navConfig: Record<string, NavItem[]> = {
     { label: 'Overview', href: '/company', icon: LayoutDashboard, exact: true },
     { label: 'Company', href: '/company/details', icon: Building2 },
     { label: 'Employees', href: '/company/employees', icon: Users },
-    { label: 'Near Stores', href: '/company/near-stores', icon: MapPin },
-    { label: 'Tickets', href: '/company/complaints', icon: FileText },
-    { label: 'Analytics', href: '/company/analytics', icon: BarChart3 },
+    { label: 'Support', href: '/company/complaints', icon: FileText },
     // { label: 'Billing', href: '/company/billing', icon: CreditCard },
     { label: 'Notifications', href: '/company/notifications', icon: Bell },
     { label: 'Settings', href: '/company/settings', icon: Settings },
@@ -161,6 +160,23 @@ function usePrefetchRegistry(queryClient: QueryClient): Record<string, PrefetchE
 
 type PrefetchEntry = () => void
 
+// Same rule as the merchant dashboard: missing an active In-store or Online branch → 'branch',
+// no live offer → 'offer', otherwise onboarding is done.
+async function fetchMerchantOnboardingStep(): Promise<'branch' | 'offer' | null> {
+  const [branchesRes, analyticsRes] = await Promise.all([
+    fetch('/api/merchant/branches?status=active', { cache: 'no-store' }),
+    fetch('/api/merchant/analytics/summary', { cache: 'no-store' }),
+  ])
+  const branchesJson = branchesRes.ok ? await branchesRes.json() : null
+  const setup = branchSetupStatus(
+    countActiveBranches(Array.isArray(branchesJson?.data) ? branchesJson.data : []),
+  )
+  if (!setup.complete) return 'branch'
+  const analyticsJson = analyticsRes.ok ? await analyticsRes.json() : null
+  const liveOffers: number = analyticsJson?.data?.summary?.liveOffers ?? 0
+  return liveOffers === 0 ? 'offer' : null
+}
+
 export function Sidebar({ userType, userName, userEmail, adminRole, companyName, branding, avatarUrl }: SidebarProps) {
   const pathname = usePathname()
   const isAdmin = userType === 'admin'
@@ -169,16 +185,22 @@ export function Sidebar({ userType, userName, userEmail, adminRole, companyName,
   // and return the ticket count only for that role.
   const isSupportAdmin = isAdmin && adminRole === 'SUPPORT_ADMIN'
   const { data: newLeadCount } = useNewLeadCount(isAdmin && !isSupportAdmin)
-  const { data: counts } = useAdminSidebarCounts(isAdmin)
+  const { data: counts, refetch: refetchCounts } = useAdminSidebarCounts(isAdmin)
+  // Pages that change data without React Query mutations (server actions,
+  // plain fetch) are covered by refreshing the badges on every navigation.
+  useEffect(() => {
+    if (isAdmin) void refetchCounts()
+  }, [pathname, isAdmin, refetchCounts])
   const navItems = useMemo(() => {
     const badges: Record<string, number | undefined> = {
       '/admin/leads': newLeadCount,
       '/admin/action-queue': counts?.actionQueue,
-      '/admin/offers/replacements': counts?.replacements,
       '/admin/merchants': counts?.merchants,
       '/admin/merchant-suggestions': counts?.merchantSuggestions,
       '/admin/demo-bookings': counts?.demoBookings,
       '/admin/complaints': counts?.tickets,
+      '/admin/companies': counts?.companies,
+      '/admin/accounts': counts?.platformTeam,
     }
     return (navConfig[userType] ?? [])
       // Admins only see the pages their admin role may open (same rule the
@@ -189,8 +211,28 @@ export function Sidebar({ userType, userName, userEmail, adminRole, companyName,
         return count ? { ...item, badge: count > 99 ? '99+' : count } : item
       })
   }, [userType, isAdmin, adminRole, newLeadCount, counts])
-  const router = useRouter()
+  // Merchant onboarding guide: highlight Branches until one is active, then
+  // Offers until one is live. Own lightweight query, re-checked on every
+  // navigation so it clears as soon as a branch/offer goes active.
+  const isMerchant = userType === 'merchant'
   const queryClient = useQueryClient()
+  const { data: onboardingStep, refetch: refetchOnboarding } = useQuery({
+    queryKey: ['merchant-onboarding-step'],
+    queryFn: isMerchant ? fetchMerchantOnboardingStep : skipToken,
+    staleTime: 0,
+  })
+  useEffect(() => {
+    if (!isMerchant) return
+    void refetchOnboarding()
+    // Also mark the cached dashboard stale so its "Getting started" view
+    // doesn't linger for up to a minute after a branch/offer change.
+    void queryClient.invalidateQueries({ queryKey: ['merchant-dashboard'], refetchType: 'none' })
+  }, [pathname, isMerchant, refetchOnboarding, queryClient])
+  const highlightHref =
+    userType === 'merchant'
+      ? onboardingStep === 'offer' ? '/merchant/offers' : onboardingStep === 'branch' ? '/merchant/branches' : null
+      : null
+  const router = useRouter()
   const prefetchRegistry = usePrefetchRegistry(queryClient)
   const [navigatingTo, setNavigatingTo] = useState<string | null>(null)
   const displayName = userName
@@ -279,7 +321,10 @@ export function Sidebar({ userType, userName, userEmail, adminRole, companyName,
                 <Link
                   href={item.href}
                   onClick={() => handleNavClick(item.href)}
-                  className={cn('flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors')}
+                  className={cn(
+                    'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                    highlightHref === item.href && !isActive && 'animate-pulse ring-2 ring-blue-500 ring-offset-1',
+                  )}
                   style={isActive
                     ? { backgroundColor: `hsl(var(--sidebar-active-bg) / 0.1)`, color: `hsl(var(--sidebar-active-text))` }
                     : { color: `hsl(var(--sidebar-text-muted))` }
@@ -300,6 +345,9 @@ export function Sidebar({ userType, userName, userEmail, adminRole, companyName,
                 >
                   <item.icon className="h-4 w-4 shrink-0" />
                   <span className="flex-1 truncate">{item.label}</span>
+                  {highlightHref === item.href && !isLoading && (
+                    <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white">Start here</span>
+                  )}
                   {isLoading && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: `hsl(var(--sidebar-active-text))` }} />
                   )}
