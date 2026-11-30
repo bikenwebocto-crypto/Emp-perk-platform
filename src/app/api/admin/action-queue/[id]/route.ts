@@ -344,7 +344,7 @@ export async function GET(
     });
 
     // Branch-scoped approvals do not deactivate a merchant-wide Evergreen.
-    let liveEvergreen: { id: string; title: string } | null = null;
+    const liveEvergreen: { id: string; title: string } | null = null;
     const offerEntity = entity as any;
 
     // For the approve popup: where this Evergreen will be valid. Other
@@ -700,7 +700,7 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
           merchantId: offer.merchantId,
         });
 
-        let replacedEvergreen: { id: string; title: string } | null = null;
+        const replacedEvergreen: { id: string; title: string } | null = null;
         await prisma.$transaction(async (tx) => {
           if (isEvergreenOffer(offer)) {
             await tx.$queryRaw`SELECT id FROM "merchants" WHERE id = ${offer.merchantId} FOR UPDATE`;
