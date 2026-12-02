@@ -7,6 +7,7 @@ import { clearClientSession } from "@/lib/auth/clear-client-session";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { LoginLayoutRenderer } from "@/components/login-layouts";
 import { requiresMfaForRole } from "@/lib/auth/mfa";
 import type { PublicBranding } from "@/features/admin/settings/login-branding/services/login-branding.service";
@@ -357,9 +358,8 @@ export function LoginClient({ branding }: LoginClientProps) {
               <label htmlFor="new-password" className="text-sm font-medium">
                 New password
               </label>
-              <Input
+              <PasswordInput
                 id="new-password"
-                type="password"
                 autoComplete="new-password"
                 required
                 value={password}
@@ -371,9 +371,8 @@ export function LoginClient({ branding }: LoginClientProps) {
               <label htmlFor="new-password-confirm" className="text-sm font-medium">
                 Confirm new password
               </label>
-              <Input
+              <PasswordInput
                 id="new-password-confirm"
-                type="password"
                 autoComplete="new-password"
                 required
                 value={confirmPassword}
@@ -439,9 +438,8 @@ export function LoginClient({ branding }: LoginClientProps) {
               <label htmlFor="login-password" className="text-sm font-medium">
                 Password
               </label>
-              <Input
+              <PasswordInput
                 id="login-password"
-                type="password"
                 autoComplete="current-password"
                 required
                 value={password}

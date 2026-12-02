@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { showToast } from '@/hooks/use-toast'
 import { Bell, CheckCheck, Filter } from 'lucide-react'
-import type { NotificationPriority } from '@/types'
+import { useRouter } from 'next/navigation'
+import { getNotificationHref, getNotificationRole } from '@/lib/notification-links'
 
 interface Notification {
   id: string
@@ -57,6 +58,7 @@ export function NotificationList({
   showPriority = true,
 }: NotificationListProps) {
   const queryClient = useQueryClient()
+  const router = useRouter()
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
 
   const { data, isLoading } = useQuery({
@@ -96,6 +98,14 @@ export function NotificationList({
     },
     onError: () => showToast({ type: 'error', title: 'Failed to mark as read' }),
   })
+
+  const role = getNotificationRole(fetchUrl)
+
+  function openNotification(n: Notification) {
+    if (!n.isRead) markOne.mutate(n.id)
+    const href = getNotificationHref(role, n)
+    if (href) router.push(href)
+  }
 
   const notifications = data?.data ?? []
   const unreadCount = data?.unread ?? 0
@@ -157,7 +167,13 @@ export function NotificationList({
           {notifications.map((n) => (
             <li
               key={n.id}
-              className={`rounded-md border bg-card p-3 transition-colors ${
+              role="link"
+              tabIndex={0}
+              onClick={() => openNotification(n)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') openNotification(n)
+              }}
+              className={`cursor-pointer rounded-md border bg-card p-3 transition-colors hover:bg-accent/50 ${
                 !n.isRead ? 'border-l-4 border-l-primary' : 'opacity-70'
               }`}
             >
@@ -191,7 +207,10 @@ export function NotificationList({
                     className="h-8 w-8 shrink-0"
                     title="Mark as read"
                     aria-label="Mark as read"
-                    onClick={() => markOne.mutate(n.id)}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      markOne.mutate(n.id)
+                    }}
                     disabled={markOne.isPending}
                   >
                     <CheckCheck className="h-4 w-4 text-foreground" />

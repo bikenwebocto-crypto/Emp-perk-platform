@@ -5,7 +5,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Bell, CheckCheck, X } from 'lucide-react'
+import { useRouter } from 'next/navigation'
 import { useNotificationStore } from '@/store/notification-store'
+import { getNotificationHref, getNotificationRole } from '@/lib/notification-links'
 
 interface Notification {
   id: string
@@ -51,6 +53,7 @@ export function NotificationBell({
   const [open, setOpen] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const queryClient = useQueryClient()
+  const router = useRouter()
   const storeUnreadCount = useNotificationStore((s) => s.unreadCount)
 
   const { data } = useQuery({
@@ -96,6 +99,15 @@ export function NotificationBell({
     if (open) document.addEventListener('mousedown', handleClick)
     return () => document.removeEventListener('mousedown', handleClick)
   }, [open])
+
+  const role = getNotificationRole(fetchUrl)
+
+  function openNotification(n: Notification) {
+    if (!n.isRead) markOne.mutate(n.id)
+    const href = getNotificationHref(role, n)
+    setOpen(false)
+    if (href) router.push(href)
+  }
 
   const unreadCount = data?.unread ?? storeUnreadCount
   const notifications = (data?.data ?? []).slice(0, 8)
@@ -147,7 +159,13 @@ export function NotificationBell({
               notifications.map((n) => (
                 <div
                   key={n.id}
-                  className={`flex items-start gap-2 border-b px-3 py-2.5 last:border-0 hover:bg-accent/50 transition-colors ${
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => openNotification(n)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') openNotification(n)
+                  }}
+                  className={`flex cursor-pointer items-start gap-2 border-b px-3 py-2.5 last:border-0 hover:bg-accent/50 transition-colors ${
                     !n.isRead ? 'bg-primary/5' : ''
                   }`}
                 >
@@ -170,7 +188,10 @@ export function NotificationBell({
                       className="h-6 w-6 shrink-0"
                       title="Mark as read"
                       aria-label="Mark as read"
-                      onClick={() => markOne.mutate(n.id)}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        markOne.mutate(n.id)
+                      }}
                     >
                       <CheckCheck className="h-3.5 w-3.5 text-foreground" />
                     </Button>

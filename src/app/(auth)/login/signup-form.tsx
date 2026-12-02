@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { PasswordRules } from "@/components/shared/password-rules";
 import { getEmailError, getPasswordError } from "@/lib/validation/credentials";
 import { isValidPhone } from "@/lib/phone";
@@ -274,7 +275,7 @@ export function SignupForm({ onCreated, onBack }: SignupFormProps) {
         <hr />
         {text("email", "Email address", { required: true, type: "email" })}
         <Field id="su-password" label="Password" required error={errors.password}>
-          <Input id="su-password" type="password" autoComplete="new-password" value={v("password")} onChange={set("password")} />
+          <PasswordInput id="su-password" autoComplete="new-password" value={v("password")} onChange={set("password")} />
           <PasswordRules password={v("password")} />
         </Field>
         {text("confirmPassword", "Confirm password", { required: true, type: "password" })}
