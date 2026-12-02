@@ -11,6 +11,8 @@
     "test": "vitest --config tests/vitest.config.ts",
     "test:unit": "vitest --config tests/vitest.config.ts",
     "test:integration": "vitest --config tests/vitest.integration.config.ts",
+    "test:email:e2e": "vitest run --config tests/vitest.email-e2e.config.ts",
+    "test:email": "vitest run --config tests/vitest.integration.config.ts tests/integration/email",
     "test:e2e": "playwright test --config tests/playwright.config.ts",
     "test:load": "k6 run load/k6/employee-home.js",
     "test:load:merchant": "k6 run load/k6/merchant-dashboard.js",

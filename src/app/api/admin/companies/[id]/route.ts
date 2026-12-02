@@ -173,6 +173,14 @@ export async function PATCH(
           changes: { from: previousStatus, to: body.status, reason: body.reason },
         }), tx);
 
+        // A direct admin cancel settles any open company cancellation request.
+        if (body.status === 'CANCELLED') {
+          await tx.companyCancellationRequest.updateMany({
+            where: { companyId: id, status: 'PENDING' },
+            data: { status: 'APPROVED', reviewedById: adminId, reviewedAt: new Date(), reviewNote: 'Cancelled directly by an admin' },
+          });
+        }
+
         if (
           body.status === 'APPROVED_PENDING_PAYMENT' ||
           body.status === 'ACTIVE' ||

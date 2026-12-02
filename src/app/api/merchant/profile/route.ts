@@ -5,6 +5,9 @@ import { getMerchantFromSession } from '@/lib/merchant-session'
 import { createAuditLog } from '@/services/audit-log.service'
 import { channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service'
 import { createPerfTimer } from '@/lib/perf'
+import { findQueueItemId, notifyTeam } from '@/lib/internal-notifications'
+import { i06ProfileChangeToReview } from '@/emails/templates/internal'
+import { plainFieldList } from '@/emails/templates/merchant'
 import { deleteImage } from '@/lib/upload/image'
 import { mergeSocialLinks, validateSocialLinks } from '@/lib/social-links'
 
@@ -263,14 +266,21 @@ export async function PATCH(request: NextRequest) {
         metadata: { fields, changeReason },
         emailDetail: `Requested changes: ${fields}`,
       }))
-      await publishBusinessToAdmins({
+      // I-06: bell + team inbox email.
+      await notifyTeam({
         type: 'PROFILE_UPDATED',
+        email: i06ProfileChangeToReview({
+          itemId: await findQueueItemId(merchant.id, 'PROFILE_EDIT_REQUEST'),
+          businessName: merchant.businessName,
+          changedFields: plainFieldList((APPROVAL_FIELDS as readonly string[]).filter((f) => f in afterSnapshot)),
+        }),
         title: `Profile change request: ${merchant.businessName}`,
         message: `Requested changes: ${fields}`,
         priority: 'NORMAL',
-        channels: channels('IN_APP'),
+        channels: ['IN_APP'],
         referenceType: 'merchant',
         referenceId: merchant.id,
+        metadata: { emailId: 'I-06' },
       })
     }
 

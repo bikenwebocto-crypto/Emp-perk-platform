@@ -6,6 +6,8 @@ import { isEvergreenOffer } from '@/lib/offers/evergreen';
 import { createAuditLog } from '@/services/audit-log.service';
 import * as mail from '@/emails/templates/merchant';
 import { merchantEmailBase } from '@/lib/merchant-emails';
+import { notifyTeam } from '@/lib/internal-notifications';
+import { i16FlashEndedEarly } from '@/emails/templates/internal';
 import { channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service';
 
 function unauthorized() {
@@ -120,15 +122,24 @@ export async function POST(
         endedAt: new Date(),
       }),
     });
-    await publishBusinessToAdmins({
+    // I-16: bell + team inbox email (flash offers only reach this code).
+    const endedAt = new Date();
+    await notifyTeam({
       type: 'OFFER_EXPIRED',
+      email: i16FlashEndedEarly({
+        merchantId: merchant.id,
+        businessName: merchant.businessName,
+        offerTitle: offer.title,
+        endedAt,
+        endDate: offer.endDate ?? endedAt,
+      }),
       title: `Offer revoked by merchant: ${offer.title}`,
       message: `Reason: ${reason.trim()}`,
       priority: 'NORMAL',
-      channels: channels('IN_APP'),
+      channels: ['IN_APP'],
       referenceType: 'merchant_offer',
       referenceId: id,
-      metadata: { merchantId: merchant.id, reason: reason.trim() },
+      metadata: { merchantId: merchant.id, reason: reason.trim(), emailId: 'I-16' },
     });
 
     return NextResponse.json({

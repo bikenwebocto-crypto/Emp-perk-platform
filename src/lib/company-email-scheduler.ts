@@ -5,7 +5,7 @@ import { emailService } from '@/lib/email/email'
 import { prisma } from '@/lib/prisma'
 import { signOutAuthUsers } from '@/app/api/admin/accounts/helpers'
 import * as mail from '@/emails/templates/company'
-import { channels, publishBusinessToAdmins } from '@/services/business-notification.service'
+import { notifyTeam } from '@/lib/internal-notifications'
 import { createAuditLog } from '@/services/audit-log.service'
 import { CATCHUP_HOURS, RETRY_AFTER_MS, claim, complete, type SchedulerResult } from '@/lib/merchant-email-scheduler'
 
@@ -142,15 +142,15 @@ const sendI12: Handler = async (now, result) => {
     if (!admin.inviteJti || !admin.inviteExpiresAt || admin.inviteExpiresAt > now) continue
     if (await usedInvite(admin.id, admin.inviteJti)) continue // used, so not "expired unused"
     const email = mail.i12PasswordLinkExpired({
+      companyId: admin.company.id,
       companyName: admin.company.name, adminName: `${admin.firstName} ${admin.lastName}`.trim(),
       adminEmail: admin.account?.email ?? 'unknown', sentAt: admin.inviteIssuedAt ?? admin.inviteExpiresAt, expiredAt: admin.inviteExpiresAt,
     })
     await dispatch(result, 'I-12', admin.id, `expired:${admin.inviteJti}`, async () => {
-      const outcome = await publishBusinessToAdmins({
-        type: 'SYSTEM', title: email.subject, message: `Set-password link expired unused for ${admin.company.name}.`,
-        priority: 'NORMAL', channels: channels('IN_APP', 'EMAIL'),
+      const outcome = await notifyTeam({
+        email, title: email.subject, message: `Set-password link expired unused for ${admin.company.name}.`,
+        priority: 'NORMAL', channels: ['IN_APP'],
         referenceType: 'company', referenceId: admin.company.id, metadata: { emailId: 'I-12', adminId: admin.id },
-        email,
       })
       const sent = !outcome.warning && !!outcome.summary && outcome.summary.sent > 0 && !outcome.summary.failed.length
       return { success: sent, error: outcome.warning ?? 'Internal notification was not delivered' }

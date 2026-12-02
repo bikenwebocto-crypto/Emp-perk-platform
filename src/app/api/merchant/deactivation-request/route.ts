@@ -5,6 +5,8 @@ import { getMerchantFromSession } from '@/lib/merchant-session'
 import { createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { channels, collectEmailWarnings, publishBusinessNotification, publishBusinessToAdmins } from '@/services/business-notification.service'
 import { merchantEmailBase } from '@/lib/merchant-emails'
+import { notifyTeam } from '@/lib/internal-notifications'
+import { addWorkingDays, i08MerchantLeaving } from '@/emails/templates/internal'
 import * as mail from '@/emails/templates/merchant'
 
 const error = (status: number, code: string, message: string) =>
@@ -47,8 +49,8 @@ export async function POST(request: NextRequest) {
 
     const base = await merchantEmailBase(merchant.id)
     const now = new Date()
-    const removalDate = new Date(now)
-    removalDate.setDate(removalDate.getDate() + 3)
+    // 3 working days, as M-21 and I-08 promise.
+    const removalDate = addWorkingDays(now, 3)
     const emailWarnings = collectEmailWarnings(await publishBusinessNotification({
       type: 'SYSTEM', title: 'We received your deactivation request',
       message: 'Your request to leave Perks & More is awaiting review.', priority: 'HIGH',
@@ -56,11 +58,16 @@ export async function POST(request: NextRequest) {
       referenceType: 'merchant_deactivation_request', referenceId: deactivation.id,
       email: mail.m21LeaveRequestReceived({ ...base, requestDate: now, removalDate }),
     }))
-    await publishBusinessToAdmins({
-      type: 'SYSTEM', title: `Merchant deactivation requested: ${base.businessName}`,
+    // I-08: bell + team inbox email.
+    await notifyTeam({
+      email: i08MerchantLeaving({
+        merchantId: merchant.id, businessName: base.businessName, requestDate: now,
+        loggedBy: `${base.businessName} (in the app)`, removalDate,
+      }),
+      title: `Merchant deactivation requested: ${base.businessName}`,
       message: 'Review this request before merchant access is disabled.', priority: 'HIGH',
-      channels: channels('IN_APP', 'EMAIL'), referenceType: 'merchant_deactivation_request', referenceId: deactivation.id,
-      metadata: { merchantId: merchant.id, reason },
+      channels: ['IN_APP'], referenceType: 'merchant_deactivation_request', referenceId: deactivation.id,
+      metadata: { merchantId: merchant.id, reason, emailId: 'I-08' },
     })
     return NextResponse.json({ success: true, data: deactivation, message: 'Deactivation request submitted', emailWarnings }, { status: 201 })
   } catch (cause) {

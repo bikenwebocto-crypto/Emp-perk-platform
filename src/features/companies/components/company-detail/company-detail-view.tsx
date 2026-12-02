@@ -63,6 +63,7 @@ import {
   PrimaryAdminCard,
 } from "./sections";
 import { AdminFormModal, PasswordRevealModal, TransferPrimaryModal } from "./admin-modals";
+import { CancellationRequestBanner } from "./cancellation-request-banner";
 import {
   EMPTY_ADMIN_FORM,
   permissionsFor,
@@ -658,6 +659,8 @@ export function CompanyDetailView({ scope, companyId: companyIdProp = "" }: Comp
       )}
 
       <CompanyHeaderCard company={company} />
+
+      <CancellationRequestBanner companyId={company.id} canReview={permissions.manageCompanyStatus} />
 
       {/* SECTION 1: Company Information (Contact) */}
       <CompanyInfoCard company={company} internalNote={!isSuperAdmin} />

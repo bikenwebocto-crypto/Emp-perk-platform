@@ -4,6 +4,8 @@ import { createInviteToken, INVITE_TTL_HOURS } from '@/lib/auth/invite-token'
 import { merchantEmailBase } from '@/lib/merchant-emails'
 import { prisma } from '@/lib/prisma'
 import * as mail from '@/emails/templates/merchant'
+import { i12OnboardingStalled, type InternalEmail } from '@/emails/templates/internal'
+import { notifyTeam } from '@/lib/internal-notifications'
 import { channels, publishBusinessNotification } from '@/services/business-notification.service'
 
 const SCHEDULER = 'merchant-email-hourly'
@@ -167,6 +169,116 @@ async function sendM05(now: Date, result: SchedulerResult): Promise<void> {
   }
 }
 
+/** Sends one internal I-12 notification, once per merchant and occurrence. */
+async function deliverI12(
+  result: SchedulerResult,
+  input: { merchantId: string; occurrence: string; businessName: string; email: InternalEmail },
+): Promise<void> {
+  if (!(await claim('I-12', input.merchantId, input.occurrence))) return
+  result.attempted++
+  try {
+    const outcome = await notifyTeam({
+      email: input.email,
+      title: input.email.subject,
+      message: `Onboarding stalled for ${input.businessName}.`,
+      priority: 'NORMAL',
+      channels: ['IN_APP'],
+      referenceType: 'merchant',
+      referenceId: input.merchantId,
+      metadata: { emailId: 'I-12', occurrence: input.occurrence },
+    })
+    if (outcome.warning || !outcome.summary || outcome.summary.failed.length || outcome.summary.sent < 1) {
+      const reason = outcome.warning ?? 'Internal notification was not delivered'
+      await complete('I-12', input.merchantId, input.occurrence, reason)
+      result.failed++
+      result.errors.push(`I-12:${input.merchantId}: ${reason}`)
+      return
+    }
+    await complete('I-12', input.merchantId, input.occurrence)
+    result.delivered++
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    await complete('I-12', input.merchantId, input.occurrence, reason)
+    result.failed++
+    result.errors.push(`I-12:${input.merchantId}: ${reason}`)
+  }
+}
+
+/**
+ * I-12 Onboarding stalled (merchant):
+ *  - the 72-hour set-password link expired unused, or
+ *  - no evergreen offer 7 days after the merchant set a password.
+ */
+async function sendI12(now: Date, result: SchedulerResult): Promise<void> {
+  const HOUR = 60 * 60 * 1000
+  const expiredStart = new Date(now.getTime() - (INVITE_TTL_HOURS + CATCHUP_HOURS) * HOUR)
+  const expiredEnd = new Date(now.getTime() - INVITE_TTL_HOURS * HOUR)
+  const invited = await prisma.merchant.findMany({
+    where: {
+      deletedAt: null,
+      status: { in: ['ACTIVE', 'PENDING'] },
+      accountId: { not: null },
+      audits: { some: { action: 'MERCHANT_INVITE_SENT', createdAt: { gte: expiredStart, lt: expiredEnd } } },
+    },
+    select: {
+      id: true,
+      businessName: true,
+      account: { select: { email: true } },
+      audits: { where: { action: 'MERCHANT_INVITE_SENT' }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
+    },
+  })
+  for (const merchant of invited) {
+    const sentAt = merchant.audits[0]?.createdAt
+    // A newer invite was sent after this window: that link has not expired yet.
+    if (!sentAt || sentAt < expiredStart || sentAt >= expiredEnd) continue
+    const used = await prisma.inviteTokenUse.findFirst({ where: { kind: 'merchant', subjectId: merchant.id }, select: { jti: true } })
+    if (used) continue
+    await deliverI12(result, {
+      merchantId: merchant.id,
+      occurrence: `link-expired:${sentAt.toISOString()}`,
+      businessName: merchant.businessName,
+      email: i12OnboardingStalled({
+        kind: 'merchant',
+        recordId: merchant.id,
+        name: merchant.businessName,
+        stepMissing: 'set a password',
+        since: sentAt,
+      }),
+    })
+  }
+
+  const noOfferStart = new Date(now.getTime() - (168 + CATCHUP_HOURS) * HOUR)
+  const noOfferEnd = new Date(now.getTime() - 168 * HOUR)
+  const passwordSet = await prisma.inviteTokenUse.findMany({
+    where: { kind: 'merchant', usedAt: { gte: noOfferStart, lt: noOfferEnd } },
+    select: { subjectId: true, usedAt: true },
+  })
+  for (const use of passwordSet) {
+    const merchant = await prisma.merchant.findFirst({
+      where: {
+        id: use.subjectId,
+        deletedAt: null,
+        status: { in: ['ACTIVE', 'PENDING'] },
+        offers: { none: { submittedAt: { not: null }, deletedAt: null, OR: [{ isForever: true }, { endDate: null }] } },
+      },
+      select: { id: true, businessName: true },
+    })
+    if (!merchant) continue
+    await deliverI12(result, {
+      merchantId: merchant.id,
+      occurrence: 'no-evergreen-7d',
+      businessName: merchant.businessName,
+      email: i12OnboardingStalled({
+        kind: 'merchant',
+        recordId: merchant.id,
+        name: merchant.businessName,
+        stepMissing: 'submitted an evergreen offer',
+        since: use.usedAt,
+      }),
+    })
+  }
+}
+
 export async function runMerchantEmailScheduler(): Promise<SchedulerResult> {
   const run = await prisma.scheduledEmailRun.create({ data: { scheduler: SCHEDULER } })
   const result: SchedulerResult = {
@@ -174,13 +286,13 @@ export async function runMerchantEmailScheduler(): Promise<SchedulerResult> {
     skipped: {
       'M-14': 'No offer-removal state or removal event exists in the application.',
       'M-23': 'No merchant leave/read-only/closure workflow exists in the application.',
-      'I-12': 'The internal notification specification and event mapping are not available in this repository.',
     }, errors: [],
   }
   try {
     const now = new Date()
     await sendM04(now, result)
     await sendM05(now, result)
+    await sendI12(now, result)
     await prisma.scheduledEmailRun.update({
       where: { id: run.id },
       data: { status: result.failed ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED', finishedAt: new Date(), attempted: result.attempted, delivered: result.delivered, failed: result.failed, details: result as any },

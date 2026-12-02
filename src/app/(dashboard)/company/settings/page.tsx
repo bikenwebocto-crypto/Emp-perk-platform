@@ -11,6 +11,7 @@ import {
   useUpdateCompanyProfile,
   useChangePassword,
   useRequestCancellation,
+  useCancellationRequest,
   useCompanyProfile,
   useExportCompanyData,
 } from '@/hooks/queries/use-company-settings'
@@ -535,6 +536,8 @@ function ExportDataCard() {
 
 function CancellationCard() {
   const requestCancel = useRequestCancellation()
+  const { data: latest } = useCancellationRequest()
+  const isPending = latest?.status === 'PENDING'
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const MIN = 10
@@ -561,12 +564,18 @@ function CancellationCard() {
         {!open ? (
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-sm font-medium">Request account cancellation</p>
+              <p className="text-sm font-medium">
+                {isPending ? 'Cancellation request pending review' : 'Request account cancellation'}
+              </p>
               <p className="text-xs text-muted-foreground">
-                The platform team will review your request before anything is closed.
+                {isPending
+                  ? 'Your account stays active until the platform team approves your request.'
+                  : latest?.status === 'REJECTED'
+                    ? `Your last request was not approved${latest.reviewNote ? `: ${latest.reviewNote}` : '.'}`
+                    : 'The platform team will review your request before anything is closed.'}
               </p>
             </div>
-            <Button variant="outline" className="border-destructive/50 text-destructive" onClick={() => setOpen(true)}>
+            <Button variant="outline" className="border-destructive/50 text-destructive" disabled={isPending} onClick={() => setOpen(true)}>
               Request cancellation
             </Button>
           </div>
@@ -597,7 +606,7 @@ function CancellationCard() {
                   loadingText="Submitting…"
                   disabled={len < MIN}
                 >
-                  Confirm cancellation
+                  Submit request
                 </LoadingButton>
               </div>
             </div>

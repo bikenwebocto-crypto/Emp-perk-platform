@@ -1,4 +1,5 @@
 import { getAppUrl } from '@/lib/app-url'
+import { i12OnboardingStalled } from '@/emails/templates/internal'
 import { SIGN_OFF, button, escapeHtmlContent as e, p, renderLayout } from '@/emails/renderer'
 
 export interface CompanyEmail { subject: string; html: string }
@@ -110,16 +111,16 @@ export function c14DataDeleted(d: { firstName?: string | null; companyName: stri
     p('If you would like to use Perks & More again, write to hello@perksandmore.com.'))
 }
 
-/** I-12: internal notice to the Perks & More team. Not sent to the company. */
-export function i12PasswordLinkExpired(d: { companyName: string; adminName: string; adminEmail: string; sentAt: Date; expiredAt: Date }) {
-  return {
-    subject: `Set-password link expired unused: ${d.companyName}`,
-    html: renderLayout(
-      p(`The set-password link for <strong>${e(d.adminName)}</strong> (${e(d.adminEmail)}) at <strong>${e(d.companyName)}</strong> expired unused.`) +
-      p(`Welcome email sent ${e(date(d.sentAt))} ${e(time(d.sentAt))}; link expired ${e(date(d.expiredAt))} ${e(time(d.expiredAt))} (Cyprus time).`) +
-      p('Please contact the company admin or send them a new link from the admin dashboard.') +
-      button('Open companies', url('/admin/companies')),
-      { preheader: `Link expired unused for ${d.companyName}.`, audienceNote: 'This is an internal Perks & More notification.' },
-    ),
-  } satisfies CompanyEmail
+/**
+ * I-12: internal notice to the Perks & More team. Not sent to the company.
+ * Uses the shared internal layout (see ./internal.ts).
+ */
+export function i12PasswordLinkExpired(d: { companyId: string; companyName: string; adminName: string; adminEmail: string; sentAt: Date; expiredAt: Date }) {
+  return i12OnboardingStalled({
+    kind: 'company',
+    recordId: d.companyId,
+    name: d.companyName,
+    stepMissing: 'set a password',
+    since: d.sentAt,
+  }) satisfies CompanyEmail
 }

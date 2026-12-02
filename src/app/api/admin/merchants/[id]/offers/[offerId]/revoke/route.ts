@@ -4,6 +4,7 @@ import { getCurrentUser } from '@/lib/supabase/server'
 import { isEvergreenOffer } from '@/lib/offers/evergreen'
 import { createAuditLog } from '@/services/audit-log.service'
 import { merchantEmailBase } from '@/lib/merchant-emails'
+import { notifyMerchantHidden } from '@/lib/internal-notifications'
 import * as mail from '@/emails/templates/merchant'
 import { channels, collectEmailWarnings, publishBusinessNotification } from '@/services/business-notification.service'
 
@@ -30,6 +31,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return true
     })
     if (!changed) return NextResponse.json({ error: { message: 'Offer is no longer live.' } }, { status: 409 })
+    // I-13: if that was the live evergreen, the merchant is now hidden from the app.
+    if (isEvergreenOffer(offer)) {
+      await notifyMerchantHidden({ merchantId: id, reason: 'The live evergreen offer was removed by the team', onlyIfNoLiveEvergreen: true })
+    }
     try {
     const outcome = await publishBusinessNotification({
       type: 'OFFER_EXPIRED', title: `Offer revoked: ${offer.title}`,

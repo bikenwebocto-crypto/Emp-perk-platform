@@ -24,12 +24,17 @@ export interface LayoutOptions {
   audienceNote?: string
   /** Optional heading above the body. Spec emails leave it out. */
   heading?: string
+  /** Text after the wordmark in the header, e.g. "Team notification" for internal emails. */
+  headerLabel?: string
 }
 
 export function renderLayout(bodyHtml: string, opts: LayoutOptions = {}): string {
   const preheader = opts.preheader ? escapeHtml(opts.preheader) : ''
   const heading = opts.heading
     ? `<h1 style="margin:0 0 20px;color:${TEXT};font-family:${FONT};font-size:22px;line-height:30px;font-weight:600;">${escapeHtml(opts.heading)}</h1>`
+    : ''
+  const headerLabel = opts.headerLabel
+    ? `<span style="color:${BRAND};font-family:${FONT};font-size:20px;font-weight:700;">&nbsp;&middot;&nbsp; ${escapeHtml(opts.headerLabel)}</span>`
     : ''
   const audience = opts.audienceNote
     ? `<p style="margin:8px 0 0;color:${MUTED};font-family:${FONT};font-size:12px;line-height:18px;">${escapeHtml(opts.audienceNote)}</p>`
@@ -49,7 +54,7 @@ export function renderLayout(bodyHtml: string, opts: LayoutOptions = {}): string
         <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background-color:#FFFFFF;border:1px solid #E5E7EB;">
           <tr>
             <td style="padding:24px 32px;background-color:#F8FAFC;border-bottom:1px solid #E5E7EB;">
-              <span style="color:${BRAND};font-family:${FONT};font-size:20px;font-weight:700;">perks &bull; more</span>
+              <span style="color:${BRAND};font-family:${FONT};font-size:20px;font-weight:700;">perks &bull; more</span>${headerLabel}
             </td>
           </tr>
           <tr>

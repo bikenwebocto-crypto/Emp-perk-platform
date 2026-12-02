@@ -35,6 +35,7 @@ import {
 } from "@/lib/offers/evergreen";
 import { notifyEvergreenBroadcast, notifyEvergreenMerchant } from "@/lib/offers/evergreen-notifications";
 import * as mail from "@/emails/templates/merchant";
+import { notifyOfferToApprove } from "@/lib/internal-notifications";
 import { merchantEmailBase } from "@/lib/merchant-emails";
 import { ensureOfferQRCode } from "@/lib/offer-qr";
 import {
@@ -376,15 +377,8 @@ async function firePostSubmitSideEffects(params: {
     }
 
     if (!replacesOfferId) {
-      const template =
-        BUSINESS_NOTIFICATION_TEMPLATES.offerSubmitted(finalOfferTitle);
-      await publishBusinessToAdmins({
-        ...template,
-        channels: channels("IN_APP", "PUSH"),
-        referenceType: "merchant_offer",
-        referenceId: finalOfferId,
-        metadata: { merchantId },
-      });
+      // I-03 (evergreen) / I-04 (flash) to the team.
+      await notifyOfferToApprove(finalOfferId);
     }
   } catch (err) {
     // Never let a notification/audit failure surface to the client —

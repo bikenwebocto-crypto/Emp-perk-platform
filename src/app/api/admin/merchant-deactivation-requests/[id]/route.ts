@@ -4,6 +4,7 @@ import { getCurrentUser } from '@/lib/supabase/server'
 import { createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { channels, collectEmailWarnings, publishBusinessNotification } from '@/services/business-notification.service'
 import { merchantEmailBase } from '@/lib/merchant-emails'
+import { notifyMerchantHidden } from '@/lib/internal-notifications'
 import * as mail from '@/emails/templates/merchant'
 
 const error = (status: number, code: string, message: string) => NextResponse.json({ success: false, error: { code, message } }, { status })
@@ -40,6 +41,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }), tx)
       return result
     })
+    // I-13: an approved leave hides the merchant from the app.
+    if (decision === 'APPROVED') {
+      await notifyMerchantHidden({ merchantId: pending.merchantId, reason: 'The merchant has left Perks & More' })
+    }
     const base = await merchantEmailBase(pending.merchantId)
     const email = decision === 'APPROVED'
       ? mail.m22RemovedFromApp({ ...base, date: now, readOnlyEndDate: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000) })

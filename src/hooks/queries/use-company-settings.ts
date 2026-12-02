@@ -91,8 +91,22 @@ export function useExportCompanyData() {
   })
 }
 
+export function useCancellationRequest() {
+  return useQuery({
+    queryKey: ['company', 'cancellation-request'],
+    queryFn: async () => {
+      const res = await fetch('/api/company/settings/request-cancellation')
+      const body = await res.json()
+      if (!res.ok || !body.success) throw new Error(body.error?.message ?? 'Failed to load cancellation request')
+      return body.data as { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'; reviewNote: string | null } | null
+    },
+  })
+}
+
 export function useRequestCancellation() {
+  const queryClient = useQueryClient()
   return useMutation({
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['company', 'cancellation-request'] }),
     mutationFn: async (data: { reason: string }) => {
       const res = await fetch('/api/company/settings/request-cancellation', {
         method: 'POST',

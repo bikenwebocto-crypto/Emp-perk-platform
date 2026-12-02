@@ -222,6 +222,7 @@ model Company {
   // categories removed — categories are now global master data
   companyAdmins        CompanyAdmin[]
   deactivationRequests ProfileDeactivationRequest[]
+  cancellationRequests CompanyCancellationRequest[]
   billing              CompanyBilling?
   statusHistory        CompanyStatusHistory[]
   csvUploads           CSVUploadJob[]
@@ -389,6 +390,27 @@ model MerchantDeactivationRequest {
   @@index([merchantId, status])
   @@index([status, createdAt])
   @@map("merchant_deactivation_requests")
+}
+
+/// A company admin asks to cancel the subscription. Nothing changes until an
+/// admin approves; approval moves the company to CANCELLED and starts the
+/// C-13/C-14 access-end lifecycle.
+model CompanyCancellationRequest {
+  id            String                    @id @default(uuid()) @db.Uuid
+  companyId     String                    @db.Uuid
+  requestedById String?                   @db.Uuid
+  reason        String
+  status        DeactivationRequestStatus @default(PENDING)
+  reviewedById  String?                   @db.Uuid
+  reviewNote    String?
+  reviewedAt    DateTime?
+  createdAt     DateTime                  @default(now())
+  updatedAt     DateTime                  @updatedAt
+  company       Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, status])
+  @@index([status, createdAt])
+  @@map("company_cancellation_requests")
 }
 
 model EmployeeAddress {

@@ -5,6 +5,7 @@
  */
 
 import { NotificationService } from '@/services/notification.service'
+import { notifyReplacementToApprove } from '@/lib/internal-notifications'
 import { createAuditLog } from '@/services/audit-log.service'
 import type { NotificationType } from '@/types/notification'
 
@@ -61,14 +62,11 @@ export async function notifyReplacement(args: NotifyArgs) {
   const config = EVENT_MAP[args.event]
 
   if (args.event === 'ADMIN_PENDING') {
-    await NotificationService.publishToAdmins({
-      type: config.type,
-      title: config.title,
-      message: config.body,
-      priority: config.priority,
-      channels: ['IN_APP', 'PUSH'],
-      referenceType: 'offer_replacement',
-      referenceId: args.newOfferId,
+    // I-05: bell + team inbox email.
+    await notifyReplacementToApprove({
+      merchantId: args.merchantId,
+      newOfferId: args.newOfferId,
+      currentOfferId: args.currentOfferId,
     })
     return
   }

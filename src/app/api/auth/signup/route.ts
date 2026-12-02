@@ -10,6 +10,8 @@ import { validateUserEmail } from '@/services/user-validation.service';
 import { normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service';
 import { selectableCategoryWhere } from '@/lib/categories';
 import { sendMerchantSelfSignupWelcome } from '@/services/merchant-invitation.service';
+import { notifyTeam } from '@/lib/internal-notifications';
+import { i01NewMerchantSignUp } from '@/emails/templates/internal';
 
 // Public self sign-up from the login page, merchants only. Merchants created
 // here are live immediately: no approval queue item, ACTIVE account + profile.
@@ -172,6 +174,27 @@ export async function POST(request: NextRequest) {
     email,
     contactName: data.contactName,
     businessName: data.businessName,
+  });
+
+  // I-01: tell the team about the new merchant. Best-effort, never blocks sign-up.
+  const category = data.categoryId
+    ? await prisma.category.findUnique({ where: { id: data.categoryId }, select: { name: true } }).catch(() => null)
+    : null;
+  await notifyTeam({
+    email: i01NewMerchantSignUp({
+      merchantId: userId,
+      businessName: data.businessName,
+      category: category?.name ?? null,
+      city: data.city || null,
+      signedUpAt: new Date(),
+    }),
+    title: `New merchant sign-up: ${data.businessName}`,
+    message: `${data.contactName} (${email}) signed up on the website.`,
+    priority: 'NORMAL',
+    channels: ['IN_APP'],
+    referenceType: 'merchant',
+    referenceId: userId,
+    metadata: { merchantId: userId, emailId: 'I-01' },
   });
 
   return NextResponse.json({ success: true, data: { role } }, { status: 201 });
