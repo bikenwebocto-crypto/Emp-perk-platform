@@ -504,6 +504,10 @@ model Merchant {
   approvedById        String?                      @db.Uuid
   deletedById         String?                      @db.Uuid
   accountId           String?                      @db.Uuid
+  /// Leave lifecycle: set when an admin approves a deactivation request. Dashboard is read-only until readOnlyEndsAt; then data is deleted.
+  leftAt              DateTime?
+  readOnlyEndsAt      DateTime?
+  dataDeletedAt       DateTime?
   actionQueueItems    ActionQueueItem[]
   deactivationRequests MerchantDeactivationRequest[]
   audits              AuditLog[]                   @relation("MerchantAuditLogs")

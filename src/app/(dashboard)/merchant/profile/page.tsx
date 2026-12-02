@@ -45,6 +45,8 @@ interface MerchantProfile {
   website: string | null
   categoryId: string | null
   status: string
+  leftAt?: string | null
+  readOnlyEndsAt?: string | null
   addressLine1: string | null
   addressLine2: string | null
   city: string | null
@@ -431,6 +433,23 @@ export default function MerchantProfilePage() {
         <h3 className="mb-3 text-lg font-semibold tracking-tight">Business Overview</h3>
         <BusinessOverview merchantId={profile.id} scope="merchant" />
       </div> */}
+
+      {/* ─── Left Perks & More: read-only window ─── */}
+      {profile.leftAt && (
+        <div className="flex items-start gap-2 rounded-lg border border-slate-300 bg-slate-50 p-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900/30 dark:text-slate-200">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-medium">
+              You left Perks &amp; More on {new Date(profile.leftAt).toLocaleDateString('en-GB')}
+            </p>
+            <p className="text-xs">
+              Your dashboard is read-only
+              {profile.readOnlyEndsAt ? ` until ${new Date(profile.readOnlyEndsAt).toLocaleDateString('en-GB')}` : ''}.
+              After that your account is closed and data is deleted. To come back, write to hello@perksandmore.com.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ─── Pending Approval Banner ─── */}
       {isPendingApproval && (

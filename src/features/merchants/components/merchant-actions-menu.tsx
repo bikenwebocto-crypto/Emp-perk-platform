@@ -159,12 +159,12 @@ export function MerchantActionsMenu({
   </>
 )}
 
-          {isSuspended && (
+          {(isSuspended || row.status === 'ARCHIVED') && (
             <DropdownMenuItem
               onClick={() => onActivate?.(row.id)}
               className="flex items-center gap-2 text-emerald-600"
             >
-              <CheckCircle2 className="h-4 w-4" /> Reactivate
+              <CheckCircle2 className="h-4 w-4" /> {isSuspended ? 'Reactivate' : 'Restore (within 30 days)'}
             </DropdownMenuItem>
           )}
 

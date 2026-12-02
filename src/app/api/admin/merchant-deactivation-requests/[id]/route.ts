@@ -24,13 +24,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (!pending) return error(404, 'NOT_FOUND', 'Deactivation request not found')
     if (pending.status !== 'PENDING') return error(409, 'ALREADY_REVIEWED', 'This request has already been reviewed')
     const now = new Date()
+    const readOnlyEndsAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
     const updated = await prisma.$transaction(async (tx) => {
       const result = await tx.merchantDeactivationRequest.update({
         where: { id }, data: { status: decision, reviewedById: user.profileId, reviewNote, reviewedAt: now },
       })
       if (decision === 'APPROVED') {
-        await tx.merchant.update({ where: { id: pending.merchantId }, data: { status: 'ARCHIVED' } })
-        if (pending.merchant.accountId) await tx.account.update({ where: { authUserId: pending.merchant.accountId }, data: { status: 'SUSPENDED' } })
+        // 30-day read-only window: the account stays ACTIVE so the merchant can still sign in;
+        // the merchant scheduler suspends it and deletes data once readOnlyEndsAt passes.
+        await tx.merchant.update({ where: { id: pending.merchantId }, data: { status: 'ARCHIVED', leftAt: now, readOnlyEndsAt, dataDeletedAt: null } })
         await tx.merchantStatusHistory.create({ data: {
           merchantId: pending.merchantId, fromStatus: pending.merchant.status, toStatus: 'ARCHIVED',
           changedBy: user.profileId!, changedByType: 'admin', reason: pending.reason ?? 'Merchant requested account deactivation',
@@ -47,7 +49,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
     const base = await merchantEmailBase(pending.merchantId)
     const email = decision === 'APPROVED'
-      ? mail.m22RemovedFromApp({ ...base, date: now, readOnlyEndDate: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000) })
+      ? mail.m22RemovedFromApp({ ...base, date: now, readOnlyEndDate: readOnlyEndsAt })
       : { subject: 'Your request to leave Perks & More was not approved', html: `<p>Hello ${base.firstName},</p><p>We could not approve your deactivation request${reviewNote ? `: ${reviewNote}` : '.'}</p>` }
     const emailWarnings = collectEmailWarnings(await publishBusinessNotification({
       type: 'SYSTEM', title: decision === 'APPROVED' ? 'Your account has been deactivated' : 'Your deactivation request was not approved',

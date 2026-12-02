@@ -37,7 +37,7 @@ function internalError(error: unknown) {
 }
 
 // PATCH /api/admin/merchants/[id]/manage
-// Quick-action body: { action: 'priority' | 'feature' | 'homepage' | 'suspend' | 'activate' | 'pause', value?: any }
+// Quick-action body: { action: 'priority' | 'feature' | 'homepage' | 'suspend' | 'activate' | 'pause' | 'restore', value?: any }
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -50,12 +50,15 @@ export async function PATCH(
 
     const { id } = await params
     const body = await request.json()
-    const action = body?.action as string | undefined
+    let action = body?.action as string | undefined
 
     if (!action) return badRequest('action is required')
 
     const existing = await prisma.merchant.findUnique({ where: { id } })
     if (!existing || existing.deletedAt) return notFound('Merchant')
+
+    // "Reactivate" on a merchant who left Perks & More is a restore (window rules apply).
+    if (action === 'activate' && existing.status === 'ARCHIVED' && existing.leftAt) action = 'restore'
 
     const reason = typeof body?.reason === 'string' && body.reason.trim() ? body.reason.trim() : null
     const data: Record<string, unknown> = {}
@@ -97,7 +100,21 @@ export async function PATCH(
         auditChanges = { from: existing.status, to: 'SUSPENDED', reason }
         break
       }
+      case 'restore': {
+        // Bring back a merchant who left, but only inside the 30-day read-only window.
+        if (existing.status !== 'ARCHIVED' || !existing.leftAt) return badRequest('Only a merchant who left Perks & More can be restored')
+        if (existing.dataDeletedAt || !existing.readOnlyEndsAt || existing.readOnlyEndsAt.getTime() <= Date.now()) {
+          return badRequest('The 30-day read-only window has ended; this merchant can no longer be restored')
+        }
+        data.status = 'ACTIVE'
+        data.leftAt = null
+        data.readOnlyEndsAt = null
+        auditLabel = 'MERCHANT_RESTORED'
+        auditChanges = { from: existing.status, to: 'ACTIVE', leftAt: existing.leftAt }
+        break
+      }
       case 'activate': {
+        if (existing.dataDeletedAt) return badRequest('This merchant\'s data has been deleted and it cannot be reactivated')
         data.status = 'ACTIVE'
         data.approvedAt = existing.approvedAt ?? new Date()
         data.liveAt = existing.liveAt ?? new Date()
@@ -233,6 +250,21 @@ export async function PATCH(
           metadata: { previousStatus: existing.status, reason },
         })
       }
+    }
+
+    if (action === 'restore') {
+      emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
+        email: null,
+        type: 'SYSTEM',
+        title: `Welcome back: ${existing.businessName}`,
+        message: 'Your merchant account has been restored. Sign in and submit a new evergreen offer for approval to go live again.',
+        priority: 'HIGH',
+        recipients: [{ role: 'merchant', id }],
+        channels: channels('IN_APP'),
+        referenceType: 'merchant',
+        referenceId: id,
+        metadata: { previousStatus: existing.status, status: updated.status },
+      })))
     }
 
     return NextResponse.json({

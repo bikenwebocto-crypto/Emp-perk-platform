@@ -727,7 +727,7 @@ export function CompanyDetailView({ scope, companyId: companyIdProp = "" }: Comp
                 </div>
                 <p className="text-xs text-muted-foreground">
                   Sets the status to Cancelled and removes employee access. No notification is sent.
-                  The record is not deleted, and there is no reactivate option in the admin screens.
+                  The record is not deleted, and a cancelled company can be reactivated with Activate.
                 </p>
               </div>
             )}

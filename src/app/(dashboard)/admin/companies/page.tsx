@@ -44,6 +44,9 @@ function getStatusActions(status: string): {
     case 'SUSPENDED':
       return { primary: 'ACTIVE', secondary: ['CANCELLED'] }
 
+    case 'CANCELLED':
+      return { primary: 'ACTIVE', secondary: [] }
+
     default:
       return { primary: null, secondary: [] }
   }
@@ -104,7 +107,7 @@ const STATUS_ACTION_CONFIG: Record<StatusAction, {
     icon: XCircle,
     className: 'border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/50',
     confirmMessage: 'Cancel this company?',
-    impact: 'Changes the company status to Cancelled and closes its pending admin action items. The record is not deleted; this status has no reactivation action in this screen.',
+    impact: 'Changes the company status to Cancelled and closes its pending admin action items. The record is not deleted; a cancelled company can be restored later with Activate.',
   },
 }
 

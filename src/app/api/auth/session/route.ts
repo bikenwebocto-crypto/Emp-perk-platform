@@ -60,6 +60,7 @@ export async function GET(request: Request) {
     let profileType = null
     let adminRole: string | null = null
     let companyStatus: string | null = null
+    let merchantReadOnly = false
     try {
       const account = await prisma.account.findUnique({
         where: { email },
@@ -81,6 +82,14 @@ export async function GET(request: Request) {
         })
         companyStatus = employee?.company.status ?? null
       }
+      // A merchant who left Perks & More keeps a read-only dashboard until readOnlyEndsAt.
+      if (account && (role === 'MERCHANT' || profileType === 'MERCHANT')) {
+        const merchant = await prisma.merchant.findFirst({
+          where: { accountId: account.authUserId },
+          select: { leftAt: true },
+        })
+        merchantReadOnly = !!merchant?.leftAt
+      }
       // Admin permission level (sidebar + /admin page access).
       if (account?.profileType === 'ADMIN') {
         const admin = await prisma.adminUser.findFirst({
@@ -96,7 +105,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       authenticated: true,
-      user: { id, email, role, profileType, adminRole, companyStatus },
+      user: { id, email, role, profileType, adminRole, companyStatus, merchantReadOnly },
     })
   } catch (error) {
     console.error('Session error:', error)

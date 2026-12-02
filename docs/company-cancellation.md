@@ -13,6 +13,12 @@ A company admin can only **request** cancellation. Nothing changes until an admi
    - **Reject**: company stays `ACTIVE`; company admins are told, with the review note.
 3. Direct `PATCH /api/admin/companies/[id]` with `status: CANCELLED` remains as an admin override and marks any pending request `APPROVED`.
 
+## Merchant leave lifecycle
+1. Merchant requests to leave; admin approves -> merchant `ARCHIVED`, `leftAt = now`, `readOnlyEndsAt = now + 30 days`. The account stays `ACTIVE` so the merchant can sign in.
+2. During the window the middleware rejects non-GET `/api/merchant/*` calls with `MERCHANT_READ_ONLY` (notifications excepted), and the profile page shows a read-only banner.
+3. Admin can restore the merchant inside the window (menu "Restore", or `PATCH /api/admin/merchants/[id]/manage` `{ action: 'restore' }`; `activate` on an archived-left merchant is treated as restore). It clears `leftAt`/`readOnlyEndsAt` and the merchant must submit a new evergreen offer.
+4. After `readOnlyEndsAt` the merchant scheduler (`sendM23`) suspends the account, soft-deletes offers and branches, sets `dataDeletedAt`, then sends M-23. Redemption/financial records are kept.
+
 ## Related
 - Merchant equivalent: `src/app/api/merchant/deactivation-request`, `src/app/api/admin/merchant-deactivation-requests`.
 - Schedulers: `AWS_MERCHANT_EMAIL_SCHEDULER.md`, `NON_AWS_MERCHANT_SCHEDULER.md`.

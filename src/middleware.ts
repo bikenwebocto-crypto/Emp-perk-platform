@@ -32,6 +32,8 @@ interface RoleInfo {
   /** AdminUser.role for admin accounts (decides which /admin pages open). */
   adminRole: string | null;
   companyStatus: string | null;
+  /** Merchant left Perks & More: dashboard is read-only for 30 days. */
+  merchantReadOnly?: boolean;
 }
 
 // Per-instance cache of the account role. Middleware runs on the Edge runtime,
@@ -73,7 +75,7 @@ async function fetchRole(
     cached.role !== "EMPLOYEE" &&
     Date.now() - cached.timestamp < CACHE_TTL
   ) {
-    return { role: cached.role, adminRole: cached.adminRole, companyStatus: cached.companyStatus };
+    return { role: cached.role, adminRole: cached.adminRole, companyStatus: cached.companyStatus, merchantReadOnly: cached.merchantReadOnly };
   }
 
   try {
@@ -94,11 +96,12 @@ async function fetchRole(
     const role: string | undefined = data.user?.role
     const adminRole: string | null = data.user?.adminRole ?? null
     const companyStatus: string | null = data.user?.companyStatus ?? null
+    const merchantReadOnly: boolean = data.user?.merchantReadOnly === true
     if (role) {
       if (role !== "COMPANY_ADMIN" && role !== "EMPLOYEE") {
-        roleCache.set(email, { role, adminRole, companyStatus, timestamp: Date.now() })
+        roleCache.set(email, { role, adminRole, companyStatus, merchantReadOnly, timestamp: Date.now() })
       }
-      return { role, adminRole, companyStatus }
+      return { role, adminRole, companyStatus, merchantReadOnly }
     }
     return null
   } catch {
@@ -232,6 +235,26 @@ export async function middleware(request: NextRequest) {
               code: "COMPANY_INACTIVE",
               message: "Your company's access is currently inactive.",
               companyStatus: roleInfo.companyStatus,
+            },
+          },
+          { status: 403 },
+        )
+      }
+      // Merchant who left: read-only dashboard. Only reads (and notification
+      // read-marking) pass; every other write is refused.
+      if (
+        pathname.startsWith("/api/merchant/") &&
+        roleInfo?.role === "MERCHANT" &&
+        roleInfo.merchantReadOnly &&
+        !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+        !pathname.startsWith("/api/merchant/notifications")
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: "MERCHANT_READ_ONLY",
+              message: "Your account is read-only because you have left Perks & More.",
             },
           },
           { status: 403 },

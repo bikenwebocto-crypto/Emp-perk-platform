@@ -67,7 +67,7 @@ export async function complete(emailId: string, subjectId: string, occurrence: s
 
 async function deliver(
   result: SchedulerResult,
-  input: { emailId: 'M-04' | 'M-05'; merchantId: string; occurrence: string; title: string; message: string; email: mail.MerchantEmail },
+  input: { emailId: 'M-04' | 'M-05' | 'M-23'; merchantId: string; occurrence: string; title: string; message: string; email: mail.MerchantEmail },
 ): Promise<void> {
   // Staging guard: checked before claiming so a skipped merchant stays eligible later.
   if (getRecipientAllowlist()) {
@@ -301,6 +301,41 @@ async function sendI12(now: Date, result: SchedulerResult): Promise<void> {
 }
 
 /**
+ * M-23 Account closed: when the 30-day read-only window after an approved leave
+ * request has ended, close the account (login blocked, offers and branches
+ * removed, dataDeletedAt recorded) and only then send the email. The close step is
+ * idempotent, so a failed email is retried on a later run. Financial records
+ * (redemptions) are never touched; they are kept for 7 years.
+ */
+async function sendM23(now: Date, result: SchedulerResult): Promise<void> {
+  const due = await prisma.merchant.findMany({
+    where: { status: 'ARCHIVED', leftAt: { not: null }, readOnlyEndsAt: { lte: now } },
+    select: { id: true, accountId: true, dataDeletedAt: true },
+  })
+  for (const merchant of due) {
+    try {
+      if (!merchant.dataDeletedAt) {
+        await prisma.$transaction(async (tx) => {
+          if (merchant.accountId) await tx.account.update({ where: { authUserId: merchant.accountId }, data: { status: 'SUSPENDED' } })
+          await tx.merchantOffer.updateMany({ where: { merchantId: merchant.id, deletedAt: null }, data: { deletedAt: now } })
+          await tx.merchantBranch.updateMany({ where: { merchantId: merchant.id, deletedAt: null }, data: { deletedAt: now } })
+          await tx.merchant.update({ where: { id: merchant.id }, data: { dataDeletedAt: now } })
+        })
+      }
+    } catch (error) {
+      result.failed++
+      result.errors.push(`M-23:${merchant.id}: closure failed: ${error instanceof Error ? error.message : String(error)}`)
+      continue
+    }
+    await deliver(result, {
+      emailId: 'M-23', merchantId: merchant.id, occurrence: 'closed',
+      title: 'M-23 account closed', message: 'Your Perks & More account is closed.',
+      email: mail.m23AccountClosed(await merchantEmailBase(merchant.id)),
+    })
+  }
+}
+
+/**
  * Starts a run unless one is already in progress. A transaction-scoped advisory
  * lock serialises the check-and-insert (safe on PgBouncer transaction mode: it
  * is released at commit and never held across the run); the RUNNING row then
@@ -331,7 +366,6 @@ export async function runMerchantEmailScheduler(): Promise<MerchantRunOutcome> {
     attempted: 0, delivered: 0, failed: 0,
     skipped: {
       'M-14': 'No offer-removal state or removal event exists in the application.',
-      'M-23': 'No merchant leave/read-only/closure workflow exists in the application.',
     }, errors: [],
   }
   try {
@@ -339,6 +373,7 @@ export async function runMerchantEmailScheduler(): Promise<MerchantRunOutcome> {
     await sendM04(now, result)
     await sendM05(now, result)
     await sendI12(now, result)
+    await sendM23(now, result)
     await prisma.scheduledEmailRun.update({
       where: { id: run.id },
       data: { status: result.failed ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED', finishedAt: new Date(), attempted: result.attempted, delivered: result.delivered, failed: result.failed, details: result as any },
