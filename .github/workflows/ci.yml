@@ -196,6 +196,21 @@ jobs:
       # ----------------------------------------------------------
       # ECS - Replace Container Image
       # ----------------------------------------------------------
+      # Staging only. Set the GitHub variable CRON_SECRET_ARN_STAGING to the
+      # Secrets Manager ARN to inject CRON_SECRET; when unset this is skipped
+      # (the secret must then exist on the live task definition already).
+      - name: Inject CRON_SECRET into staging task definition
+        if: ${{ vars.CRON_SECRET_ARN_STAGING != '' }}
+        env:
+          CONTAINER: ${{ vars.ECS_CONTAINER_NAME_STAGING }}
+          CRON_SECRET_ARN: ${{ vars.CRON_SECRET_ARN_STAGING }}
+        run: |
+          jq --arg c "$CONTAINER" --arg arn "$CRON_SECRET_ARN" '
+            .containerDefinitions |= map(if .name == $c
+              then .secrets = ((.secrets // []) | map(select(.name != "CRON_SECRET")) + [{name: "CRON_SECRET", valueFrom: $arn}])
+              else . end)' task-definition.json > task-definition.tmp
+          mv task-definition.tmp task-definition.json
+
       - name: Render ECS task definition
         id: render-task
         uses: aws-actions/amazon-ecs-render-task-definition@v1
@@ -208,6 +223,7 @@ jobs:
           # standalone server binds 0.0.0.0 and never advertises the internal host.
           environment-variables: |
             HOSTNAME=0.0.0.0
+            EMAIL_RECIPIENT_ALLOWLIST=mailinator.com
 
       # ----------------------------------------------------------
       # ECS - Deploy

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { NextRequest } from 'next/server'
-import { GET as merchantCron } from '@/app/api/cron/merchant-email-reminders/route'
+import { POST as merchantCron } from '@/app/api/cron/merchant-email-reminders/route'
 import { prisma, resetDb, makeMerchant, recordInviteSent, hoursAgo } from './helpers/db'
 import * as mailbox from './helpers/mailbox'
 import { verifyInviteToken } from '@/lib/auth/invite-token'

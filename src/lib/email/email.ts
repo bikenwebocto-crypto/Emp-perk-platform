@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { filterAllowedRecipients } from './recipient-allowlist';
 
 interface EmailConfig {
   host: string;
@@ -29,6 +30,8 @@ interface SendEmailResult {
   success: boolean;
   messageId?: string;
   error?: string;
+  /** Set when the message was deliberately not sent (e.g. 'not_allowlisted'). */
+  skipped?: string;
 }
 
 function getEmailConfig(): EmailConfig {
@@ -94,7 +97,20 @@ function htmlToPlainText(html: string): string {
     .trim()
 }
 
-async function sendEmail(options: SendEmailOptions): Promise<SendEmailResult> {
+async function sendEmail(input: SendEmailOptions): Promise<SendEmailResult> {
+  // Single choke point for outbound mail: staging recipient allowlist.
+  const to = filterAllowedRecipients(input.to) ?? [];
+  if (to.length === 0) {
+    console.warn('[EMAIL_PROVIDER] Skipped', { reason: 'not_allowlisted', subject: input.subject });
+    return { success: false, skipped: 'not_allowlisted', error: 'not_allowlisted' };
+  }
+  const options: SendEmailOptions = {
+    ...input,
+    to,
+    cc: filterAllowedRecipients(input.cc),
+    bcc: filterAllowedRecipients(input.bcc),
+  };
+
   console.log('[EMAIL_PROVIDER] Sending email', {
     to: Array.isArray(options.to) ? options.to.join(', ') : options.to,
     subject: options.subject,

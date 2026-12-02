@@ -17,7 +17,7 @@ try {
   })
   const result = await response.json()
   console.log(JSON.stringify(result))
-  if (!response.ok || !result.success) process.exitCode = 1
+  if (!response.ok || result.failed > 0) process.exitCode = 1
 } catch (error) {
   console.error('Merchant reminder invocation failed:', error.message)
   process.exitCode = 1

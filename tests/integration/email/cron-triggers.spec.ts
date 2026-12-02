@@ -4,7 +4,7 @@ import { startSmtpSink } from './smtp-sink'
 
 const db = vi.hoisted(() => ({
   prisma: {
-    scheduledEmailRun: { create: vi.fn(), update: vi.fn() },
+    scheduledEmailRun: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
     scheduledEmailDispatch: { findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     companyAdmin: { findMany: vi.fn(), updateMany: vi.fn() },
     company: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -13,6 +13,7 @@ const db = vi.hoisted(() => ({
     inviteTokenUse: { findFirst: vi.fn(), findMany: vi.fn() },
     companyDeletionNotice: { findMany: vi.fn(), upsert: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
   },
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: db.prisma }))
@@ -33,7 +34,7 @@ vi.mock('@/services/business-notification.service', async () => {
   }
 })
 
-import { GET as merchantCron } from '@/app/api/cron/merchant-email-reminders/route'
+import { POST as merchantCron } from '@/app/api/cron/merchant-email-reminders/route'
 import { GET as companyCron } from '@/app/api/cron/company-email-reminders/route'
 
 const H = 3600_000
@@ -51,7 +52,9 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
     process.env.INVITE_TOKEN_SECRET = 'qa-invite'
     process.env.NEXT_PUBLIC_APP_URL = 'https://app.test'
     const p = db.prisma
-    p.scheduledEmailRun.create.mockResolvedValue({ id: 'r1' })
+    p.scheduledEmailRun.create.mockResolvedValue({ id: 'r1', startedAt: new Date() })
+    p.scheduledEmailRun.findFirst.mockResolvedValue(null)
+    p.$queryRaw.mockResolvedValue([{ locked: true }])
     p.scheduledEmailRun.update.mockResolvedValue({})
     p.scheduledEmailDispatch.findMany.mockResolvedValue([])
     p.scheduledEmailDispatch.create.mockResolvedValue({})
@@ -83,7 +86,7 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
     db.prisma.merchant.findMany.mockResolvedValueOnce([{ id: 'm1', account: { email: 'mo@cafe.test' } }]).mockResolvedValue([])
     const res = await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))
     const body = await res.json()
-    expect(body).toMatchObject({ success: true, delivered: 1, failed: 0 })
+    expect(body).toMatchObject({ sent: 1, failed: 0 })
     expect(sink.mails).toHaveLength(1)
     expect(sink.mails[0].subject).toMatch(/password/i)
     expect(sink.mails[0].html).toMatch(/https:\/\/app\.test\/auth\/invite\?t=/)
@@ -94,7 +97,7 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
       .mockResolvedValueOnce([{ id: 'm1', businessName: 'Cafe Test' }]) // day 3
       .mockResolvedValueOnce([{ id: 'm2', businessName: 'Cafe Two' }]) // day 7
     const body = await (await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))).json()
-    expect(body.delivered).toBe(2)
+    expect(body.sent).toBe(2)
     expect(sink.mails).toHaveLength(2)
   })
 
@@ -116,7 +119,7 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
 
   it('merchant cron: nothing due -> no email', async () => {
     const body = await (await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))).json()
-    expect(body).toMatchObject({ attempted: 0, delivered: 0 })
+    expect(body).toMatchObject({ eligible: 0, sent: 0 })
     expect(sink.mails).toHaveLength(0)
   })
 
@@ -135,7 +138,7 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
     db.prisma.merchant.findMany.mockResolvedValueOnce([{ id: 'm1', account: { email: 'mo@cafe.test' } }]).mockResolvedValue([])
     const body = await (await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))).json()
     process.env.SMTP_PORT = port
-    expect(body.success).toBe(false)
+    expect(body.failed).toBeGreaterThan(0)
     expect(body.failed).toBe(1)
     expect(db.prisma.scheduledEmailDispatch.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }),

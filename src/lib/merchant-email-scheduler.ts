@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { getRecipientAllowlist, isRecipientAllowed } from '@/lib/email/recipient-allowlist'
 import { getAppUrl } from '@/lib/app-url'
 import { createInviteToken, INVITE_TTL_HOURS } from '@/lib/auth/invite-token'
 import { merchantEmailBase } from '@/lib/merchant-emails'
@@ -17,6 +18,14 @@ export interface SchedulerResult {
   failed: number
   skipped: Record<string, string>
   errors: string[]
+  /** Candidates skipped: already dispatched (dedupe) or not on the recipient allowlist. */
+  skippedCount?: number
+}
+
+export const RUN_STALE_AFTER_MS = 15 * 60 * 1000
+
+function skip(result: SchedulerResult): void {
+  result.skippedCount = (result.skippedCount ?? 0) + 1
 }
 
 // Catch-up lookback: reminders missed during downtime are sent on later runs.
@@ -60,7 +69,17 @@ async function deliver(
   result: SchedulerResult,
   input: { emailId: 'M-04' | 'M-05'; merchantId: string; occurrence: string; title: string; message: string; email: mail.MerchantEmail },
 ): Promise<void> {
-  if (!(await claim(input.emailId, input.merchantId, input.occurrence))) return
+  // Staging guard: checked before claiming so a skipped merchant stays eligible later.
+  if (getRecipientAllowlist()) {
+    const owner = await prisma.merchant.findFirst({ where: { id: input.merchantId }, select: { account: { select: { email: true } } } })
+    const address = owner?.account?.email
+    if (!address || !isRecipientAllowed(address)) {
+      console.warn('[merchant-email-scheduler] skipped', { emailId: input.emailId, subjectId: input.merchantId, reason: 'not_allowlisted' })
+      skip(result)
+      return
+    }
+  }
+  if (!(await claim(input.emailId, input.merchantId, input.occurrence))) { skip(result); return }
   result.attempted++
   try {
     const outcome = await publishBusinessNotification({
@@ -80,6 +99,7 @@ async function deliver(
       await complete(input.emailId, input.merchantId, input.occurrence, reason)
       result.failed++
       result.errors.push(`${input.emailId}:${input.merchantId}: ${reason}`)
+      console.error('[merchant-email-scheduler] dispatch failed', { emailId: input.emailId, subjectId: input.merchantId, reason })
       return
     }
     await complete(input.emailId, input.merchantId, input.occurrence)
@@ -89,6 +109,7 @@ async function deliver(
     await complete(input.emailId, input.merchantId, input.occurrence, reason)
     result.failed++
     result.errors.push(`${input.emailId}:${input.merchantId}: ${reason}`)
+    console.error('[merchant-email-scheduler] dispatch failed', { emailId: input.emailId, subjectId: input.merchantId, reason })
   }
 }
 
@@ -174,7 +195,7 @@ async function deliverI12(
   result: SchedulerResult,
   input: { merchantId: string; occurrence: string; businessName: string; email: InternalEmail },
 ): Promise<void> {
-  if (!(await claim('I-12', input.merchantId, input.occurrence))) return
+  if (!(await claim('I-12', input.merchantId, input.occurrence))) { skip(result); return }
   result.attempted++
   try {
     const outcome = await notifyTeam({
@@ -279,8 +300,33 @@ async function sendI12(now: Date, result: SchedulerResult): Promise<void> {
   }
 }
 
-export async function runMerchantEmailScheduler(): Promise<SchedulerResult> {
-  const run = await prisma.scheduledEmailRun.create({ data: { scheduler: SCHEDULER } })
+/**
+ * Starts a run unless one is already in progress. A transaction-scoped advisory
+ * lock serialises the check-and-insert (safe on PgBouncer transaction mode: it
+ * is released at commit and never held across the run); the RUNNING row then
+ * blocks overlapping runs. RUNNING rows older than RUN_STALE_AFTER_MS are
+ * treated as crashed and ignored.
+ */
+async function startRun() {
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${SCHEDULER})) AS locked`
+    if (!rows[0]?.locked) return null
+    const active = await tx.scheduledEmailRun.findFirst({
+      where: { scheduler: SCHEDULER, status: 'RUNNING', startedAt: { gt: new Date(Date.now() - RUN_STALE_AFTER_MS) } },
+      select: { id: true },
+    })
+    if (active) return null
+    return tx.scheduledEmailRun.create({ data: { scheduler: SCHEDULER } })
+  }, { maxWait: 5000, timeout: 10000 })
+}
+
+export type MerchantRunOutcome =
+  | { runId: string; startedAt: Date; result: SchedulerResult }
+  | { skipped: 'run_in_progress' }
+
+export async function runMerchantEmailScheduler(): Promise<MerchantRunOutcome> {
+  const run = await startRun()
+  if (!run) return { skipped: 'run_in_progress' }
   const result: SchedulerResult = {
     attempted: 0, delivered: 0, failed: 0,
     skipped: {
@@ -306,5 +352,5 @@ export async function runMerchantEmailScheduler(): Promise<SchedulerResult> {
       data: { status: 'FAILED', finishedAt: new Date(), attempted: result.attempted, delivered: result.delivered, failed: result.failed, details: result as any },
     })
   }
-  return result
+  return { runId: run.id, startedAt: run.startedAt, result }
 }

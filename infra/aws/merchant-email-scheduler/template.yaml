@@ -10,12 +10,23 @@ Parameters:
     Description: ARN of the Secrets Manager secret containing either CRON_SECRET or a JSON CRON_SECRET property.
   LambdaCodeBucket:
     Type: String
-    Description: S3 bucket holding the packaged Lambda artifact. Deployment is an authorized AWS operation.
+    Description: S3 bucket holding the packaged Lambda artifact.
   LambdaCodeKey:
     Type: String
     Description: S3 key for a zip containing index.cjs.
+  ScheduleState:
+    Type: String
+    Default: ENABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: Set DISABLED to pause the hourly schedule without deleting the stack.
 
 Resources:
+  MerchantEmailSchedulerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-merchant-email-scheduler'
+      RetentionInDays: 14
+
   MerchantEmailSchedulerLambdaRole:
     Type: AWS::IAM::Role
     Properties:
@@ -31,19 +42,21 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
-                Resource: '*'
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${MerchantEmailSchedulerLogGroup.Arn}:*'
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref CronSecretArn
 
   MerchantEmailSchedulerLambda:
     Type: AWS::Lambda::Function
+    DependsOn: MerchantEmailSchedulerLogGroup
     Properties:
+      FunctionName: !Sub '${AWS::StackName}-merchant-email-scheduler'
       Runtime: nodejs20.x
       Handler: index.handler
       Role: !GetAtt MerchantEmailSchedulerLambdaRole.Arn
-      Timeout: 60
+      Timeout: 30
       MemorySize: 256
       Environment:
         Variables:
@@ -78,16 +91,15 @@ Resources:
       FlexibleTimeWindow: { Mode: 'OFF' }
       ScheduleExpression: cron(0 * * * ? *)
       ScheduleExpressionTimezone: Europe/Nicosia
-      State: ENABLED
+      State: !Ref ScheduleState
       Target:
         Arn: !GetAtt MerchantEmailSchedulerLambda.Arn
         RoleArn: !GetAtt EventBridgeSchedulerRole.Arn
         RetryPolicy:
-          MaximumEventAgeInSeconds: 3600
-          MaximumRetryAttempts: 2
+          MaximumRetryAttempts: 0
 
 Outputs:
-  MerchantEmailSchedulerLambdaArn:
-    Value: !GetAtt MerchantEmailSchedulerLambda.Arn
-  MerchantEmailScheduleName:
+  FunctionName:
+    Value: !Ref MerchantEmailSchedulerLambda
+  ScheduleName:
     Value: !Ref MerchantEmailHourlySchedule
