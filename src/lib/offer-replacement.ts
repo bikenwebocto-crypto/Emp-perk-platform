@@ -4,7 +4,7 @@
  * Per the spec:
  *   1. Only LIVE offers can be replaced.
  *   2. Only one pending replacement request per LIVE offer at a time.
- *   3. A replacement cannot itself create another replacement (no chains).
+ *   3. A replacement cannot be replaced until it is LIVE (no pending chains).
  *   4. After admin approval, the merchant must have exactly one LIVE offer.
  *
  * Status flow:
@@ -101,8 +101,9 @@ export async function validateReplacement(
     )
   }
 
-  // Rule 3: A replacement cannot itself create another replacement.
-  if (target.review?.isReplacement) {
+  // Rule 3: a replacement can only be replaced once it has been approved.
+  // isReplacement stays set after approval, so check the status too.
+  if (target.review?.isReplacement && target.status !== 'LIVE') {
     throw new ReplacementValidationError(
       'CHAIN_NOT_ALLOWED',
       'A replacement offer cannot create another replacement until approved.',

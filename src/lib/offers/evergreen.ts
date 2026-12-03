@@ -120,10 +120,10 @@ export const EVERGREEN_LIVE_MESSAGE =
   "Your Evergreen offer is now LIVE! You can now create Flash offers.";
 
 export const EVERGREEN_ALREADY_LIVE_MESSAGE =
-  "You already have a LIVE Evergreen offer. Only one LIVE Evergreen offer is allowed — use Replace on your current Evergreen offer instead.";
+  "You already have a LIVE Evergreen offer. Only one LIVE Evergreen offer is allowed per branch — use Replace on your current Evergreen offer instead.";
 
 export const EVERGREEN_REPLACE_CONFIRM_MESSAGE =
-  "You already have a LIVE Evergreen offer. Only one Evergreen offer can be live per account — if you continue, this new offer is sent for admin approval. Once approved, your current Evergreen offer will become inactive and this new offer will go LIVE.";
+  "You already have a LIVE Evergreen offer. Only one Evergreen offer can be live per branch — if you continue, this new offer is sent for admin approval. Once approved, your current Evergreen offer will become inactive and this new offer will go LIVE.";
 
 export const EVERGREEN_REPLACE_CONFIRM_CODE = "EVERGREEN_REPLACE_CONFIRM_REQUIRED";
 
