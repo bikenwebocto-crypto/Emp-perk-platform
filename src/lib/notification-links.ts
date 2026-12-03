@@ -4,6 +4,8 @@ export interface NotificationLinkInput {
   type?: string | null
   referenceType: string | null
   referenceId: string | null
+  /** Set by the admin API when referenceId is not itself the company id. */
+  companyId?: string | null
 }
 
 /** Derive the dashboard role from a notifications API URL or a page path. */
@@ -34,7 +36,8 @@ export function getNotificationHref(role: NotificationRole, n: NotificationLinkI
         case 'company_billing':
           return id ? `/admin/billing/${enc(id)}` : '/admin/billing'
         case 'company_cancellation_request':
-          return id ? `/admin/companies/${enc(id)}` : '/admin/companies'
+          // referenceId is the request id, not the company id.
+          return n.companyId ? `/admin/companies/${enc(n.companyId)}` : '/admin/companies'
         case 'complaint':
         case 'application_ticket':
         case 'offer_ticket':
@@ -100,6 +103,8 @@ export function getNotificationHref(role: NotificationRole, n: NotificationLinkI
     case 'employee':
       switch (ref) {
         case 'complaint':
+        case 'application_ticket':
+        case 'offer_ticket':
           return id ? `/employee/complaints/${enc(id)}` : '/employee/complaints'
         case 'saved_offer':
           return '/employee/saved'

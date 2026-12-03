@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
-import { inviteAuthUser, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
+import { createAuthUserSilently, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
+import { sendEmployeeWelcome } from '@/services/employee-invitation.service'
 import { buildAuditDataWithContext, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { authorizeBulkCompany, bulkRowsSchema, errorResponse } from '@/lib/employees/bulk-request'
 import { splitName, validateBulkRows, type ValidatedBulkRow } from '@/lib/employees/bulk-validate'
@@ -63,8 +64,8 @@ export async function POST(request: NextRequest) {
 
       const { firstName, lastName } = splitName(row.name)
 
-      // Invite first: the Supabase user id becomes the account/employee id.
-      const invite = await inviteAuthUser(email, { role: 'EMPLOYEE', firstName, companyName: company?.name })
+      // Login first (no Supabase email): the Supabase user id becomes the account/employee id.
+      const invite = await createAuthUserSilently(email, { role: 'EMPLOYEE', firstName, companyName: company?.name })
       if (!invite.ok) {
         return { ...base, status: 'FAILED', reason: invite.message, emailSent: false }
       }
@@ -117,7 +118,16 @@ export async function POST(request: NextRequest) {
         return { ...base, status: 'FAILED', reason: 'Could not create employee. Please try again.' }
       }
 
-      return { ...base, status: 'CREATED', employeeId: pkId, emailSent: true }
+      const welcome = await sendEmployeeWelcome({
+        employeeId: pkId,
+        email,
+        firstName,
+        companyName: company?.name ?? 'Your company',
+        actorType: 'admin',
+        actorId: user.profileId,
+      })
+
+      return { ...base, status: 'CREATED', employeeId: pkId, emailSent: welcome.success }
     }
 
     const results = await mapWithConcurrency(rows, CONCURRENCY, createRow)
@@ -128,7 +138,7 @@ export async function POST(request: NextRequest) {
       fromCurrentUser(user, 'EMPLOYEES_BULK_CREATED', 'company', companyId, {
         metadata: {
           ...summary,
-          // Invite failures — those rows were not created.
+          // Rows with no welcome email: not created, or created but the send failed.
           emailsFailed: results.filter((r) => r.emailSent === false).length,
         },
       }),

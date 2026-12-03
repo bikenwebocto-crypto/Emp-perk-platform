@@ -14,7 +14,8 @@ import { buildPreview, parseCsvBody, validateRows } from '@/lib/company-activati
 import { buildAuditDataWithContext, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { validateUserEmail } from '@/services/user-validation.service'
 import { getLatestInviteStatuses, sendCompanyAdminInvitation } from '@/services/company-admin-invitation.service'
-import { inviteAuthUser, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
+import { createAuthUserSilently, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
+import { sendEmployeeWelcome } from '@/services/employee-invitation.service'
 import { emailService } from '@/lib/email/email'
 import { renderTemplate } from '@/emails/renderer'
 
@@ -577,12 +578,12 @@ export async function confirmEmployeeCsv(user: User, companyId: string, body: Co
     const { valid } = await validateRows(rows, { companyId, existingEmails })
     if (valid.length === 0) return apiError(400, 'VALIDATION', 'No valid rows to import.')
 
-    // One invite + one transaction per row. A failed invite or DB write
+    // One login + one transaction per row. A failed login or DB write
     // fails only that row; a DB failure removes the Supabase user again.
     const results: CsvRowResult[] = []
     for (const v of valid) {
       const email = normalizeEmail(v.email)
-      const invite = await inviteAuthUser(email, { role: 'EMPLOYEE', firstName: v.firstName, companyName: company.name })
+      const invite = await createAuthUserSilently(email, { role: 'EMPLOYEE', firstName: v.firstName, companyName: company.name })
       if (!invite.ok) {
         results.push({ email, status: 'FAILED', reason: invite.message })
         continue
@@ -610,12 +611,27 @@ export async function confirmEmployeeCsv(user: User, companyId: string, body: Co
             },
           })
         })
-        results.push({ email, status: 'CREATED', employeeId: pkId })
       } catch (err) {
         await rollbackAuthUser(pkId)
         console.error('[CSV_CONFIRM] create failed', email, err)
         results.push({ email, status: 'FAILED', reason: 'Could not create employee. Please try again.' })
+        continue
       }
+
+      const welcome = await sendEmployeeWelcome({
+        employeeId: pkId,
+        email,
+        firstName: v.firstName,
+        companyName: company.name,
+        actorType: user.userType === 'admin' ? 'admin' : 'company_admin',
+        actorId: user.profileId,
+      })
+      results.push({
+        email,
+        status: 'CREATED',
+        employeeId: pkId,
+        ...(welcome.success ? {} : { reason: 'Welcome email could not be sent' }),
+      })
     }
     const imported = results.filter((r) => r.status === 'CREATED').length
     const failed = results.length - imported

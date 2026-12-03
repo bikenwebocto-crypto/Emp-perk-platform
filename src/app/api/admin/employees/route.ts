@@ -7,7 +7,8 @@ import { buildAuditDataWithContext, fromCurrentUser } from "@/services/audit-log
 import { validateUserEmail } from "@/services/user-validation.service";
 import { createPerfTimer } from "@/lib/perf";
 import { channels, publishBusinessNotification } from '@/services/business-notification.service';
-import { inviteAuthUser, inviteErrorStatus, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service';
+import { createAuthUserSilently, inviteErrorStatus, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service';
+import { sendEmployeeWelcome } from '@/services/employee-invitation.service';
 import { isPromotedAccount, PROMOTED_SKIP_REASON } from '@/lib/employees/promoted-guard';
 
 function unauthorized() {
@@ -156,10 +157,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Invite first: creates the Supabase user and sends the invite email.
-    // Its id becomes the account/employee id.
-    timer.point('inviteAuthUser')
-    const invite = await inviteAuthUser(normalizedEmail, { role: 'EMPLOYEE', firstName, companyName: company.name });
+    // Create the Supabase user first (Supabase sends no email). Its id becomes
+    // the account/employee id.
+    timer.point('createAuthUserSilently')
+    const invite = await createAuthUserSilently(normalizedEmail, { role: 'EMPLOYEE', firstName, companyName: company.name });
     if (!invite.ok) {
       return NextResponse.json(
         { success: false, error: { code: invite.code, message: invite.message } },
@@ -185,7 +186,17 @@ export async function POST(request: NextRequest) {
       throw dbError;
     }
 
-    // The invite email comes from Supabase; this is the in-app record only.
+    timer.point('sendEmployeeWelcome')
+    const welcome = await sendEmployeeWelcome({
+      employeeId: result.id,
+      email: normalizedEmail,
+      firstName,
+      companyName: company.name,
+      actorType: 'admin',
+      actorId: user.profileId,
+    });
+
+    // The welcome email is sent above; this is the in-app record only.
     await publishBusinessNotification({
       type: 'EMPLOYEE_INVITED',
       title: `Invitation to ${result.company.name}`,
@@ -201,7 +212,7 @@ export async function POST(request: NextRequest) {
     timer.section('Serialization')
     timer.point('NextResponse.json')
     timer.end()
-    return NextResponse.json({ success: true, data: result, message: "Employee created successfully" }, { status: 201 });
+    return NextResponse.json({ success: true, data: result, message: welcome.success ? "Employee created successfully" : "Employee created, but the welcome email could not be sent" }, { status: 201 });
   } catch (error: any) {
     timer.end()
     if (error?.code === "P2002") {

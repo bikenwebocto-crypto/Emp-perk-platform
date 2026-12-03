@@ -28,9 +28,25 @@ export async function GET(request: NextRequest) {
       prisma.notificationEvent.count({ where }),
     ])
 
+    // Cancellation notifications reference the request; the link needs its company.
+    const requestIds = data.flatMap((n) =>
+      n.referenceType === 'company_cancellation_request' && n.referenceId ? [n.referenceId] : [],
+    )
+    const requests = requestIds.length
+      ? await prisma.companyCancellationRequest.findMany({
+          where: { id: { in: requestIds } },
+          select: { id: true, companyId: true },
+        })
+      : []
+    const companyByRequest = new Map(requests.map((r) => [r.id, r.companyId]))
+
     return NextResponse.json({
       success: true,
-      data,
+      data: data.map((n) =>
+        n.referenceType === 'company_cancellation_request'
+          ? { ...n, companyId: companyByRequest.get(n.referenceId ?? '') ?? null }
+          : n,
+      ),
       unread,
       meta: {
         page: 1,

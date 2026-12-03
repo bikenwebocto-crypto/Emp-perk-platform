@@ -7,10 +7,10 @@ import { createHmac, randomUUID, timingSafeEqual } from 'crypto'
  */
 export const INVITE_TTL_HOURS = 72
 
-export type InviteKind = 'company_admin' | 'merchant'
+export type InviteKind = 'company_admin' | 'merchant' | 'employee'
 
 export interface InviteTokenPayload {
-  /** Id of the invited profile (CompanyAdmin.id or Merchant.id). */
+  /** Id of the invited profile (CompanyAdmin.id, Merchant.id or Employee.id). */
   adminId: string
   /** Who the invite is for. Missing on older tokens, which were company admins. */
   kind?: InviteKind

@@ -17,6 +17,7 @@ import { useCreateAccount } from '@/hooks/queries/use-accounts'
 import { useCurrentUser } from '@/hooks/queries/use-current-user'
 import { ADMIN_ROLE_LABELS, assignableRoles, type AdminRoleValue } from '@/lib/access/account-access'
 import { getEmailError } from '@/lib/validation/credentials'
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 
 
 interface CreateAccountDialogProps {
@@ -48,28 +49,63 @@ export function CreateAccountDialog({ open, onOpenChange }: CreateAccountDialogP
     setRole('')
   }
 
+  const [submitted, setSubmitted] = useState(false)
+
+const firstNameError = !firstName.trim()
+  ? 'First name is required'
+  : null
+
+const lastNameError = !lastName.trim()
+  ? 'Last name is required'
+  : null
+
+const emailFieldError = !email.trim()
+  ? 'Email is required'
+  : emailError
+
+const roleError = !role
+  ? 'Please select a role'
+  : null
+
   const handleOpenChange = (next: boolean) => {
     if (!next && busy) return
     if (!next) reset()
     onOpenChange(next)
   }
 
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!complete || !role) return
-    create.mutate(
-      { firstName: firstName.trim(), lastName: lastName.trim(), email: email.toLowerCase(), role },
-      {
-        onSuccess: (res) => {
-          showToast({ type: 'success', title: 'Invite sent', description: res.message })
-          reset()
-          onOpenChange(false)
-        },
-        onError: (err: Error) =>
-          showToast({ type: 'error', title: 'Could not create admin', description: err.message }),
+const submit = (e: React.FormEvent) => {
+  e.preventDefault()
+  setSubmitted(true)
+
+  if (!complete || !role) return
+
+  create.mutate(
+    {
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: email.trim().toLowerCase(),
+      role,
+    },
+    {
+      onSuccess: (res) => {
+        showToast({
+          type: 'success',
+          title: 'Invite sent',
+          description: res.message,
+        })
+        reset()
+        setSubmitted(false)
+        onOpenChange(false)
       },
-    )
-  }
+      onError: (err: Error) =>
+        showToast({
+          type: 'error',
+          title: 'Could not create admin',
+          description: err.message,
+        }),
+    },
+  )
+}
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -83,9 +119,10 @@ export function CreateAccountDialog({ open, onOpenChange }: CreateAccountDialogP
         <form onSubmit={submit} className="space-y-4" noValidate>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label htmlFor="admin-first-name" className="text-sm font-medium">First name</label>
+              <FieldLabel htmlFor="admin-first-name"  required className="text-sm font-medium" >First name</FieldLabel>
               <Input
                 id="admin-first-name"
+                
                 value={firstName}
                 maxLength={100}
                 disabled={busy}
@@ -93,9 +130,10 @@ export function CreateAccountDialog({ open, onOpenChange }: CreateAccountDialogP
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="admin-last-name" className="text-sm font-medium">Last name</label>
+              <FieldLabel htmlFor="admin-last-name" required className="text-sm font-medium">Last name</FieldLabel>
               <Input
                 id="admin-last-name"
+                required
                 value={lastName}
                 maxLength={100}
                 disabled={busy}
@@ -104,10 +142,11 @@ export function CreateAccountDialog({ open, onOpenChange }: CreateAccountDialogP
             </div>
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="admin-email" className="text-sm font-medium">Email</label>
+            <FieldLabel htmlFor="admin-email" required className="text-sm font-medium">Email</FieldLabel>
             <Input
               id="admin-email"
               type="email"
+              required
               value={email}
               maxLength={255}
               disabled={busy}

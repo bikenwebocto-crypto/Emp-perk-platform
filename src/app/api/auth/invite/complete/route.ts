@@ -102,5 +102,5 @@ export async function POST(request: NextRequest) {
     return fail(502, 'SET_PASSWORD_FAILED', 'Could not set your password. Please try again.')
   }
 
-  return NextResponse.json({ success: true, data: { email: payload.email } })
+  return NextResponse.json({ success: true, data: { email: payload.email, kind } })
 }

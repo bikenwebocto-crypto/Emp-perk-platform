@@ -3,7 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { createAuditLog } from "@/services/audit-log.service";
 import { getCompanyAdmin, handleApiError, AuthError } from "../helpers";
 import { validateUserEmail } from "@/services/user-validation.service";
-import { inviteAuthUser, rollbackAuthUser } from "@/services/employee-invite.service";
+import { createAuthUserSilently, rollbackAuthUser } from "@/services/employee-invite.service";
+import { sendEmployeeWelcome } from "@/services/employee-invitation.service";
 
 export async function GET(request: NextRequest) {
   try {
@@ -123,8 +124,8 @@ export async function POST(request: NextRequest) {
       return apiError(409, "EMAIL_ALREADY_EXISTS", "Email is already assigned to another account");
     }
 
-    // 1. Create Supabase user + send invite email FIRST
-    const invite = await inviteAuthUser(normalizedEmail, {
+    // 1. Create the Supabase user FIRST (Supabase sends no email)
+    const invite = await createAuthUserSilently(normalizedEmail, {
       role: "EMPLOYEE",
       firstName,
       companyName: company.name,
@@ -186,8 +187,24 @@ export async function POST(request: NextRequest) {
       throw dbError;
     }
 
+    // 4. Welcome email with the set-password link, once the rows are committed
+    const welcome = await sendEmployeeWelcome({
+      employeeId: authUserId,
+      email: normalizedEmail,
+      firstName,
+      companyName: company.name,
+      actorType: "company_admin",
+      actorId: companyAdmin.id,
+    });
+
     return NextResponse.json(
-      { success: true, data: employee, message: "Employee created and invitation sent" },
+      {
+        success: true,
+        data: employee,
+        message: welcome.success
+          ? "Employee created and welcome email sent"
+          : "Employee created, but the welcome email could not be sent",
+      },
       { status: 201 },
     );
   } catch (error) {

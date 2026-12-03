@@ -37,6 +37,8 @@ export function SetPasswordClient({ branding }: SetPasswordClientProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Employees cannot sign in on the web, so they stay here and are sent to the app.
+  const [useMobileApp, setUseMobileApp] = useState(false);
 
   // Invite links (/auth/invite) pass their signed token as `t`; the server
   // checks it and spends it only when the password is saved. Other flows
@@ -83,6 +85,10 @@ export function SetPasswordClient({ branding }: SetPasswordClientProps) {
           return;
         }
         if (!res.ok || !json?.success) throw new Error(json?.error?.message ?? "Failed to set password.");
+        if (json.data?.kind === "employee") {
+          setUseMobileApp(true);
+          return;
+        }
         const params = new URLSearchParams({ notice: "password_set" });
         if (email) params.set("email", email);
         router.replace(`/login?${params.toString()}`);
@@ -109,7 +115,15 @@ export function SetPasswordClient({ branding }: SetPasswordClientProps) {
   };
 
   return (
-    <LoginLayoutRenderer branding={{ ...branding, heading: "Set your password", description: email ? `Choose a password for ${email}` : "Choose a password for your account" }}>
+    <LoginLayoutRenderer
+      branding={{
+        ...branding,
+        heading: useMobileApp ? "Welcome to Perks & More" : "Set your password",
+        description: useMobileApp
+          ? "Your account is ready"
+          : email ? `Choose a password for ${email}` : "Choose a password for your account",
+      }}
+    >
       {error && (
         <div className="mb-4 flex w-full items-center gap-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           <AlertCircle className="h-4 w-4 shrink-0" />
@@ -117,7 +131,12 @@ export function SetPasswordClient({ branding }: SetPasswordClientProps) {
         </div>
       )}
       <div className="w-full max-w-sm">
-        {checking ? (
+        {useMobileApp ? (
+          <div className="rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+            Your password has been set. Open the Perks &amp; More mobile app and sign in
+            {email ? ` with ${email}` : ""}.
+          </div>
+        ) : checking ? (
           <div className="flex justify-center py-8">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
