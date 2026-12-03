@@ -502,7 +502,7 @@ export async function POST(
       }
     }
 
-    // In-store and Both need an active In-store branch; Online needs no branch.
+    // In-store needs an In-store branch, Online the Online branch, Both needs both.
     const submitChannel =
       branchSelection.value?.channel ??
       branchSelectionFromConfig(offer.redemption?.redemptionType, offer.redemption?.configuration).channel;

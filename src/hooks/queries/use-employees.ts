@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { companyEmployeeKeys } from '@/hooks/queries/use-company-employees';
 import { companyKeys } from '@/hooks/queries/use-companies';
 import { companyDashboardKeys } from '@/hooks/queries/use-company-dashboard';
+import type { BulkChunk } from '@/lib/employees/bulk-chunks';
 import type { BulkRowInput, ValidatedBulkRow } from '@/lib/employees/bulk-validate';
 
 export const employeeKeys = {
@@ -139,7 +140,7 @@ export function useCreateBulkEmployees() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: { companyId: string; rows: BulkRowInput[] }) =>
+    mutationFn: (data: { companyId: string; rows: BulkRowInput[]; final?: BulkChunk['final'] }) =>
       postJson<BulkCreateResponse>('/api/admin/employees/bulk', data, 'Failed to upload employees'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: employeeKeys.lists() });

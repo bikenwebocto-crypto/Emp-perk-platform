@@ -17,7 +17,7 @@ import { useCreateAccount } from '@/hooks/queries/use-accounts'
 import { useCurrentUser } from '@/hooks/queries/use-current-user'
 import { ADMIN_ROLE_LABELS, assignableRoles, type AdminRoleValue } from '@/lib/access/account-access'
 import { getEmailError } from '@/lib/validation/credentials'
-import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { FieldLabel, InfoTip, RequiredMark } from "@/components/ui/info-tip";
 
 
 interface CreateAccountDialogProps {
@@ -155,7 +155,7 @@ const submit = (e: React.FormEvent) => {
             {emailError && <p className="text-xs text-destructive">{emailError}</p>}
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="admin-role" className="text-sm font-medium">Role</label>
+            <label htmlFor="admin-role" className="text-sm font-medium">Role<RequiredMark /></label>
             <select
               id="admin-role"
               className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"

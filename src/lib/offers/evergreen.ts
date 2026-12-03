@@ -108,12 +108,6 @@ export function validateMerchantForeverOfferPolicy({
     return EVERGREEN_REQUIRED_MESSAGE;
   }
 
-  // Evergreen offers are branch-scoped. Do not let a merchant-wide offer cap
-  // prevent a merchant with many branches from having one Evergreen per branch.
-  if (!isUpcomingForeverOffer && remainingLiveOffers.length >= 5) {
-    return "This merchant already has 5 live offers. Approval is blocked because the total live count would exceed 5.";
-  }
-
   return null;
 }
 
@@ -194,7 +188,7 @@ export function shouldAutoActivateEvergreen(_params: {
  * Must be called inside a transaction, before writing status = LIVE.
  * Locks the merchant row (the same lock the admin approval path takes), so
  * concurrent submissions / approvals for one merchant are serialised, then
- * re-checks the one-LIVE-Evergreen and 5-live-offer rules against committed
+ * re-checks the one-LIVE-Evergreen rule against committed
  * data. Throws EvergreenActivationError when activation is not allowed.
  */
 export async function assertEvergreenActivationAllowed(
@@ -226,13 +220,6 @@ export async function assertEvergreenActivationAllowed(
       EVERGREEN_REPLACE_CONFIRM_MESSAGE,
       EVERGREEN_REPLACE_CONFIRM_CODE,
       { id: current.id, title: current.title },
-    );
-  }
-
-  const remaining = current ? live.length - 1 : live.length;
-  if (remaining >= 5) {
-    throw new EvergreenActivationError(
-      "This merchant already has 5 live offers. A live offer must be replaced or removed first.",
     );
   }
 

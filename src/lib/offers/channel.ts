@@ -76,17 +76,19 @@ export interface ActiveBranchCounts {
 }
 
 /**
- * Branches a channel needs before an offer can be submitted:
+ * Branches a channel needs before an offer can be submitted (QA fix plan C18):
  *   In-store → an active In-store branch
- *   Online   → nothing (the offer carries its own website link and code;
- *              redemption happens on the merchant's site)
- *   Both     → an active In-store branch
+ *   Online   → the active Online branch
+ *   Both     → an active In-store branch and the active Online branch
  */
 export function missingBranchTypes(
   channel: OfferChannel,
   counts: ActiveBranchCounts,
-): Array<"IN_STORE"> {
-  return channel !== "ONLINE" && counts.inStore === 0 ? ["IN_STORE"] : [];
+): Array<"IN_STORE" | "ONLINE"> {
+  const missing: Array<"IN_STORE" | "ONLINE"> = [];
+  if (channelUsesBranches(channel) && counts.inStore === 0) missing.push("IN_STORE");
+  if (channelHasOnlineCode(channel) && counts.online === 0) missing.push("ONLINE");
+  return missing;
 }
 
 const CHANNEL_NAME: Record<OfferChannel, string> = {
@@ -100,8 +102,12 @@ export function missingBranchesMessage(
   channel: OfferChannel,
   counts: ActiveBranchCounts,
 ): string | null {
-  if (missingBranchTypes(channel, counts).length === 0) return null;
-  return `${CHANNEL_NAME[channel]} offers need an active In-store branch. Go to Branches to add or activate it first, then submit this offer.`;
+  const missing = missingBranchTypes(channel, counts);
+  if (missing.length === 0) return null;
+  const needed = missing
+    .map((type) => (type === "IN_STORE" ? "an active In-store branch" : "an active Online branch"))
+    .join(" and ");
+  return `${CHANNEL_NAME[channel]} offers need ${needed}. Go to Branches to add or activate ${missing.length > 1 ? "them" : "it"} first, then submit this offer.`;
 }
 
 /** Count active branches by type from a `/api/merchant/branches?status=active` response. */
@@ -117,11 +123,11 @@ export function countActiveBranches(
 
 /**
  * Branch setup is complete when the merchant has an active In-store branch.
- * Online offers don't need a branch. Returns what is still missing, with a short message.
+ * The Online branch is only required once the merchant submits an Online or Both offer.
  */
 export function branchSetupStatus(counts: ActiveBranchCounts): {
   complete: boolean;
-  missing: Array<"IN_STORE">;
+  missing: Array<"IN_STORE" | "ONLINE">;
   message: string | null;
 } {
   const missing = missingBranchTypes("IN_STORE", counts);

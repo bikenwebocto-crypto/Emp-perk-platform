@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
@@ -137,7 +138,7 @@ export function EditBannerDialog({
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Name *
+              Name<RequiredMark />
             </label>
             <Input
               value={form.name}
@@ -159,7 +160,7 @@ export function EditBannerDialog({
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Price Per Day (€) *
+                Price Per Day (€)<RequiredMark />
               </label>
               <Input
                 type="number"

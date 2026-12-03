@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
@@ -174,7 +175,7 @@ export default function NewMerchantComplaintPage() {
             {/* Description */}
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Description *
+                Description<RequiredMark />
               </label>
 
               <textarea

@@ -175,7 +175,7 @@ const hasFilter =
               <p className="flex-1">
                 <span className="font-medium">No live Evergreen offer.</span> None of your branches are shown in the employee app until an Evergreen offer is approved and live.
               </p>
-              <Link href="/merchant/offers/new"><Button size="sm" variant="outline">Create Evergreen offer</Button></Link>
+              <Link href="/merchant/offers/create"><Button size="sm" variant="outline">Create Evergreen offer</Button></Link>
             </div>
           )
         }

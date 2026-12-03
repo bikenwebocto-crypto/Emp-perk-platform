@@ -1,5 +1,6 @@
 "use client";
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import type { Dispatch, SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,7 +54,7 @@ export function AdminFormModal({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-sm font-medium">
-              First Name <span className="text-destructive">*</span>
+              First Name<RequiredMark />
             </label>
             <Input
               value={form.firstName}
@@ -66,7 +67,7 @@ export function AdminFormModal({
           </div>
           <div>
             <label className="mb-1 block text-sm font-medium">
-              Last Name <span className="text-destructive">*</span>
+              Last Name<RequiredMark />
             </label>
             <Input
               value={form.lastName}
@@ -80,7 +81,7 @@ export function AdminFormModal({
         </div>
         <div>
           <label className="mb-1 block text-sm font-medium">
-            Email <span className="text-destructive">*</span>
+            Email<RequiredMark />
           </label>
           <Input
             type="email"
@@ -192,7 +193,7 @@ export function TransferPrimaryModal({
       </p>
       <div className="mb-4">
         <label className="mb-1 block text-sm font-medium">
-          New Primary Admin <span className="text-destructive">*</span>
+          New Primary Admin<RequiredMark />
         </label>
         <select
           className="w-full rounded border bg-background px-3 py-2 text-sm"

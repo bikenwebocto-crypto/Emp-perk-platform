@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
+import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { createAuthUserSilently, normalizeEmail, rollbackAuthUser } from '@/services/employee-invite.service'
 import { sendEmployeeWelcome } from '@/services/employee-invitation.service'
 import { buildAuditDataWithContext, createAuditLog, fromCurrentUser } from '@/services/audit-log.service'
 import { authorizeBulkCompany, bulkRowsSchema, errorResponse } from '@/lib/employees/bulk-request'
-import { splitName, validateBulkRows, type ValidatedBulkRow } from '@/lib/employees/bulk-validate'
+import { MAX_BULK_ROWS, splitName, validateBulkRows, type ValidatedBulkRow } from '@/lib/employees/bulk-validate'
 import { emailService } from '@/lib/email/email'
 import { c06EmployeesAdded } from '@/emails/templates'
+
+const finalSchema = z
+  .object({
+    previousCreated: z.number().int().min(0).max(MAX_BULK_ROWS),
+    previousFailed: z.number().int().min(0).max(MAX_BULK_ROWS),
+  })
+  .optional()
 
 // Stay well inside the PgBouncer pool.
 const CONCURRENCY = 5
@@ -36,7 +44,8 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
 }
 
 // POST /api/admin/employees/bulk — create the rows the admin selected.
-// Body: { companyId, rows }. Rows are re-validated here; the client's
+// Body: { companyId, rows, final? }. Large uploads arrive as several requests;
+// `final` is set on the last one. Rows are re-validated here; the client's
 // view of validity is never trusted.
 export async function POST(request: NextRequest) {
   try {
@@ -51,6 +60,9 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return errorResponse(400, 'VALIDATION', parsed.error.issues[0]?.message ?? 'Invalid rows')
     }
+
+    const final = finalSchema.safeParse(body.final)
+    if (!final.success) return errorResponse(400, 'VALIDATION', 'Invalid "final"')
 
     const { rows } = await validateBulkRows(companyId, parsed.data)
     const company = await prisma.company.findUnique({ where: { id: companyId }, select: { name: true } })
@@ -144,16 +156,17 @@ export async function POST(request: NextRequest) {
       }),
     )
 
-    // C-06 is one summary per completed batch; individual employee invites
-    // are sent earlier as each employee is created.
-    if (created > 0 && company) {
+    // C-06 is one summary per completed upload, so it goes out with the last
+    // request only; individual invites are sent as each employee is created.
+    const addedCount = created + (final.data?.previousCreated ?? 0)
+    if (final.data && addedCount > 0 && company) {
       const admins = await prisma.companyAdmin.findMany({
         where: { companyId, isActive: true },
         include: { account: { select: { email: true } } },
       })
       const recipients = admins.map((admin) => admin.account?.email).filter((email): email is string => Boolean(email))
       if (recipients.length) {
-        const email = c06EmployeesAdded({ companyName: company.name, addedCount: created, skippedCount: summary.failed })
+        const email = c06EmployeesAdded({ companyName: company.name, addedCount, skippedCount: summary.failed + final.data.previousFailed })
         const sent = await emailService.sendEmail({ to: recipients, subject: email.subject, html: email.html })
         if (!sent.success) console.error('Employee batch summary email failed:', sent.error)
       }

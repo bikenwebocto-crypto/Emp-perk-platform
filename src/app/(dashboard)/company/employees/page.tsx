@@ -1,4 +1,5 @@
 'use client'
+import { FieldLabel } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -111,10 +112,17 @@ export default function CompanyEmployeesPage() {
           <CardHeader><CardTitle>Add Employee</CardTitle></CardHeader>
           <CardContent>
             <form onSubmit={handleCreate} className="grid gap-4 sm:grid-cols-2">
-              <Input placeholder="First Name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required />
-              <Input placeholder="Last Name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required />
+              <div>
+                <FieldLabel htmlFor="emp-first-name" required>First Name</FieldLabel>
+                <Input id="emp-first-name" placeholder="First Name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required />
+              </div>
+              <div>
+                <FieldLabel htmlFor="emp-last-name" required>Last Name</FieldLabel>
+                <Input id="emp-last-name" placeholder="Last Name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required />
+              </div>
               <div className="sm:col-span-2">
-                <Input type="text" inputMode="email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
+                <FieldLabel htmlFor="emp-email" required>Email</FieldLabel>
+                <Input id="emp-email" type="text" inputMode="email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
                 {form.email && getEmailError(form.email) && (
                   <p className="mt-1 text-xs text-destructive">{getEmailError(form.email)}</p>
                 )}

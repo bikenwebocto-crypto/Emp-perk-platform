@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { SettingsForm } from './settings-form'
 import { LoadingButton } from '@/components/ui/loading-button'
@@ -25,7 +26,7 @@ export function SecuritySection({ onPasswordChange, disabled, loading }: Securit
     <SettingsForm title="Security" description="Update your password">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-1.5">
-          <label className="text-sm font-medium" htmlFor="current-password">Current Password</label>
+          <label className="text-sm font-medium" htmlFor="current-password">Current Password<RequiredMark /></label>
           <Input
             id="current-password"
             type="password"
@@ -35,7 +36,7 @@ export function SecuritySection({ onPasswordChange, disabled, loading }: Securit
           />
         </div>
         <div className="space-y-1.5">
-          <label className="text-sm font-medium" htmlFor="new-password">New Password</label>
+          <label className="text-sm font-medium" htmlFor="new-password">New Password<RequiredMark /></label>
           <Input
             id="new-password"
             type="password"

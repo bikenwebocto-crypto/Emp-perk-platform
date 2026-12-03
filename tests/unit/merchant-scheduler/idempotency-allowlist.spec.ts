@@ -24,7 +24,10 @@ vi.mock('@/lib/internal-notifications', () => ({ notifyTeam: vi.fn() }))
 import { runMerchantEmailScheduler } from '@/lib/merchant-email-scheduler'
 import { filterAllowedRecipients } from '@/lib/email/recipient-allowlist'
 
-const merchant = (email: string) => ({ id: 'm1', businessName: 'Cafe', account: { email } })
+const merchant = (email: string) => ({
+  id: 'm1', businessName: 'Cafe', account: { email },
+  inviteJti: 'jti-m1', inviteExpiresAt: new Date(Date.now() + 23 * 3600_000),
+})
 
 function setup(candidate: ReturnType<typeof merchant>) {
   const p = db.prisma

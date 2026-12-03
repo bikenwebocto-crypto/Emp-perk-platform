@@ -1,5 +1,6 @@
 'use client'
 
+import { FieldLabel } from '@/components/ui/info-tip'
 import { use, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
@@ -221,7 +222,9 @@ export default function MerchantComplaintDetailPage({ params }: { params: Promis
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            <FieldLabel htmlFor="complaint-response" required>Your response</FieldLabel>
             <textarea
+              id="complaint-response"
               rows={4}
               className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={response}

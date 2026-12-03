@@ -4,6 +4,7 @@ import {
   BLOCKED_ADMIN_PATHS,
   canAdminAccessPath,
   canAdminCallApi,
+  canCompanyAdminCallAdminApi,
   adminLandingPath,
 } from "@/lib/access/account-access";
 import { hasVerifiedTotpFactor, requiresMfaForRole } from "@/lib/auth/mfa";
@@ -277,7 +278,11 @@ export async function middleware(request: NextRequest) {
           { status: 403 },
         )
       }
-      if (pathname.startsWith("/api/admin/") && !canAdminCallApi(roleInfo?.adminRole, pathname)) {
+      if (
+        pathname.startsWith("/api/admin/") &&
+        !canAdminCallApi(roleInfo?.adminRole, pathname) &&
+        !canCompanyAdminCallAdminApi(roleInfo?.role, pathname)
+      ) {
         return NextResponse.json(
           { success: false, error: { code: "FORBIDDEN", message: "Forbidden" } },
           { status: 403 },

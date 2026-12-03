@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useLead } from '@/hooks/queries/use-leads'
@@ -238,17 +239,17 @@ export function CompanyForm() {
           <CardHeader><CardTitle className="text-lg">Company Information</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">Company Name <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Company Name<RequiredMark /></label>
               <Input className={inputClass('name')} value={form.name} onChange={(e) => setField('name', e.target.value)} placeholder="e.g. TechCorp Inc." />
               {errors.name && <p className="mt-1 text-xs text-destructive">{errors.name}</p>}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Company Email <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Company Email<RequiredMark /></label>
               <Input type="email" className={inputClass('email')} value={form.email} onChange={(e) => setField('email', e.target.value)} placeholder="admin@company.com" />
               {errors.email && <p className="mt-1 text-xs text-destructive">{errors.email}</p>}
             </div>
             {/* <div>
-              <label className="mb-1 block text-sm font-medium">Password <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Password<RequiredMark /></label>
               <Input type="password" className={inputClass('password')} value={form.password} onChange={(e) => setField('password', e.target.value)} placeholder="Min. 8 characters" />
               {errors.password && <p className="mt-1 text-xs text-destructive">{errors.password}</p>}
             </div> */}
@@ -285,12 +286,12 @@ export function CompanyForm() {
             <p className="text-xs text-muted-foreground">The primary admin for this company will receive login credentials for these details.</p>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">First Name <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">First Name<RequiredMark /></label>
                 <Input className={inputClass('firstName')} value={form.firstName} onChange={(e) => setField('firstName', e.target.value)} placeholder="John" />
                 {errors.firstName && <p className="mt-1 text-xs text-destructive">{errors.firstName}</p>}
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">Last Name <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">Last Name<RequiredMark /></label>
                 <Input className={inputClass('lastName')} value={form.lastName} onChange={(e) => setField('lastName', e.target.value)} placeholder="Doe" />
                 {errors.lastName && <p className="mt-1 text-xs text-destructive">{errors.lastName}</p>}
               </div>

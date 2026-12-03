@@ -1,5 +1,6 @@
 "use client";
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -495,7 +496,7 @@ const toggleMutation = useMutation({
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                        Position *
+                        Position<RequiredMark />
                       </label>
                       <select
                         className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -512,7 +513,7 @@ const toggleMutation = useMutation({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                        Number of Slots *
+                        Number of Slots<RequiredMark />
                       </label>
                       <Input
                         type="number"
@@ -536,7 +537,7 @@ const toggleMutation = useMutation({
                   <div className="grid gap-3 sm:grid-cols-3">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                        Price Per Day (€) *
+                        Price Per Day (€)<RequiredMark />
                       </label>
                       <Input
                         type="number"
@@ -1065,7 +1066,7 @@ const toggleMutation = useMutation({
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                          Position *
+                          Position<RequiredMark />
                         </label>
                         <select
                           className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1102,7 +1103,7 @@ const toggleMutation = useMutation({
                   <div className="grid gap-3 sm:grid-cols-2">
   <div>
     <label className="mb-1 block text-xs font-medium text-muted-foreground">
-      Start Date *
+      Start Date<RequiredMark />
     </label>
     <Input
       type="date"
@@ -1124,7 +1125,7 @@ const toggleMutation = useMutation({
   </div>
   <div>
     <label className="mb-1 block text-xs font-medium text-muted-foreground">
-      End Date *
+      End Date<RequiredMark />
     </label>
     <Input
       type="date"
@@ -1246,7 +1247,7 @@ const toggleMutation = useMutation({
           <div className="space-y-3 py-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Reason for deletion *
+                Reason for deletion<RequiredMark />
               </label>
               <textarea
                 rows={3}

@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { use, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
@@ -262,7 +263,7 @@ export default function CompanyComplaintDetailPage({ params }: { params: Promise
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">Escalation Reason</label>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">Escalation Reason<RequiredMark /></label>
             <textarea
               rows={3}
               className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

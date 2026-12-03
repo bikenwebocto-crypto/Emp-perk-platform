@@ -5,7 +5,7 @@ import { startSmtpSink } from './smtp-sink'
 const db = vi.hoisted(() => ({
   prisma: {
     scheduledEmailRun: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
-    scheduledEmailDispatch: { findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    scheduledEmailDispatch: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     companyAdmin: { findMany: vi.fn(), updateMany: vi.fn() },
     company: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     employee: { findMany: vi.fn(), updateMany: vi.fn() },
@@ -82,8 +82,10 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
     expect((await merchantCron(req('/api/cron/merchant-email-reminders', 'x'))).status).toBe(500)
   })
 
+  const invitedMerchant = { id: 'm1', inviteJti: 'jti-m1', inviteExpiresAt: new Date(Date.now() + 23 * H), account: { email: 'mo@cafe.test' } }
+
   it('merchant cron: M-04 reminder is triggered and lands in the inbox with a set-password link', async () => {
-    db.prisma.merchant.findMany.mockResolvedValueOnce([{ id: 'm1', account: { email: 'mo@cafe.test' } }]).mockResolvedValue([])
+    db.prisma.merchant.findMany.mockResolvedValueOnce([invitedMerchant]).mockResolvedValue([])
     const res = await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))
     const body = await res.json()
     expect(body).toMatchObject({ sent: 1, failed: 0 })
@@ -125,7 +127,7 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
 
   it('merchant cron: already-claimed reminder is not re-sent (dedupe)', async () => {
     const { Prisma } = await import('@prisma/client')
-    db.prisma.merchant.findMany.mockResolvedValueOnce([{ id: 'm1', account: { email: 'mo@cafe.test' } }]).mockResolvedValue([])
+    db.prisma.merchant.findMany.mockResolvedValueOnce([invitedMerchant]).mockResolvedValue([])
     db.prisma.scheduledEmailDispatch.create.mockRejectedValue(new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' }))
     db.prisma.scheduledEmailDispatch.updateMany.mockResolvedValue({ count: 0 })
     await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))
@@ -135,7 +137,7 @@ describe('cron triggers -> scheduler -> real SMTP', () => {
   it('merchant cron: SMTP outage is recorded as failure (and retried later), not swallowed', async () => {
     const port = process.env.SMTP_PORT
     process.env.SMTP_PORT = '1' // refuse connection
-    db.prisma.merchant.findMany.mockResolvedValueOnce([{ id: 'm1', account: { email: 'mo@cafe.test' } }]).mockResolvedValue([])
+    db.prisma.merchant.findMany.mockResolvedValueOnce([invitedMerchant]).mockResolvedValue([])
     const body = await (await merchantCron(req('/api/cron/merchant-email-reminders', 'qa-secret'))).json()
     process.env.SMTP_PORT = port
     expect(body.failed).toBeGreaterThan(0)

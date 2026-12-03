@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -39,7 +40,7 @@ export function RejectDialog({ open, onClose, onConfirm, processing }: RejectDia
 
         <div className="mt-4">
           <label className="mb-1 block text-xs font-medium text-muted-foreground">
-            Rejection Reason <span className="text-destructive">*</span>
+            Rejection Reason<RequiredMark />
           </label>
           <textarea
             className="min-h-[100px] w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

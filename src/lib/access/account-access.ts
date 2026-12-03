@@ -283,6 +283,19 @@ export const SUPPORT_ADMIN_API_ALLOWLIST = [
 ] as const
 
 /**
+ * /api/admin/* paths a Company Admin may also call (exact match only). The
+ * routes scope them to the caller's own company via authorizeBulkCompany.
+ */
+export const COMPANY_ADMIN_API_ALLOWLIST = [
+  '/api/admin/employees/bulk',
+  '/api/admin/employees/bulk/validate',
+] as const
+
+export function canCompanyAdminCallAdminApi(accountRole: string | null | undefined, pathname: string): boolean {
+  return accountRole === 'COMPANY_ADMIN' && (COMPANY_ADMIN_API_ALLOWLIST as readonly string[]).includes(pathname)
+}
+
+/**
  * May this admin role call this /api/admin path? Unknown role → false.
  * Only SUPPORT_ADMIN is restricted here for now (FINANCE_ADMIN API limits are a
  * separate task). Broadcast announcements stay blocked for SUPPORT_ADMIN even

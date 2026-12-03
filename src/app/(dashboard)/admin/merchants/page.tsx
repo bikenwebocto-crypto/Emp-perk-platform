@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState, useMemo, useCallback, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -607,8 +608,7 @@ export default function MerchantsPage() {
         {REASON_REQUIRED.includes(confirmAction) && (
           <div className="space-y-2">
             <label className="text-sm font-medium">
-              Reason for {confirmAction === 'suspend' ? 'suspension' : confirmAction === 'pause' ? 'pausing' : 'deletion'}{' '}
-              <span className="text-destructive">*</span>
+              Reason for {confirmAction === 'suspend' ? 'suspension' : confirmAction === 'pause' ? 'pausing' : 'deletion'}<RequiredMark />
             </label>
             <textarea
               className="flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"

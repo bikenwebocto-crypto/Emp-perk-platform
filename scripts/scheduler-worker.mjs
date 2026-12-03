@@ -64,7 +64,8 @@ while (!controller.signal.aborted) {
     await runJob(job)
   }
   // Exit non-zero after repeated failures so the orchestrator restarts/alerts.
-  if (jobs.some((job) => job.failures >= MAX_CONSECUTIVE_FAILURES)) {
+  // audit-health only reports a problem; restarting the worker would not fix it.
+  if (jobs.some((job) => job.name !== 'audit-health' && job.failures >= MAX_CONSECUTIVE_FAILURES)) {
     console.error('Repeated job failures; exiting for restart')
     process.exit(1)
   }

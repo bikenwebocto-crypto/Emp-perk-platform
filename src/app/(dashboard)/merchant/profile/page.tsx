@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -600,7 +601,7 @@ export default function MerchantProfilePage() {
         {hasSensitiveDraft && (
           <section className={SECTION}>
             <div>
-              <h3 className="text-lg font-semibold">Reason for change</h3>
+              <h3 className="text-lg font-semibold">Reason for change<RequiredMark /></h3>
               <p className="mt-0.5 text-sm text-muted-foreground">
                 Business name, category and logo changes are reviewed by our team before they go live.
               </p>

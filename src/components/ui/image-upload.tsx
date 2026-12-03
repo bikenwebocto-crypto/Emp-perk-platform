@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { ImageUploader } from '@/components/shared/ImageUploader'
 import type { DeferredFile } from '@/components/shared/ImageUploader'
@@ -14,6 +15,7 @@ interface ImageUploadProps {
   onBlur?: () => void
   error?: string
   label?: string
+  required?: boolean
   helperText?: string
   disabled?: boolean
   uploadOptions?: UploadImageOptions
@@ -31,6 +33,7 @@ export function ImageUpload({
   onBlur,
   error,
   label = 'Image',
+  required = false,
   helperText,
   disabled = false,
   uploadOptions = BANNER_IMAGE_OPTIONS,
@@ -67,7 +70,7 @@ export function ImageUpload({
   return (
     <div className="space-y-2">
       {label && (
-        <label className="mb-1 block text-xs font-medium text-muted-foreground">{label}</label>
+        <label className="mb-1 block text-xs font-medium text-muted-foreground">{label}{required && <RequiredMark />}</label>
       )}
       {helperText && (
         <p className="mb-2 text-xs text-muted-foreground">{helperText}</p>

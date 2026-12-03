@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import Link from 'next/link'
 import { useMerchantOffers, useRevokeMerchantOffer } from '@/hooks/queries/use-merchant-offers'
@@ -421,7 +422,7 @@ const liveOffers = (liveData?.data ?? []).filter((o: any) => o.status === 'LIVE'
         onCancel={() => { setRevokeOpen(false); setRevokeTarget(null); setRevokeReason('') }}
       >
         <div className="space-y-2">
-          <label className="text-sm font-medium">Reason</label>
+          <label className="text-sm font-medium">Reason<RequiredMark /></label>
           <textarea
             className="flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             placeholder="Why are you ending this offer early?"

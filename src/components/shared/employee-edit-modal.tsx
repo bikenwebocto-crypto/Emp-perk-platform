@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState, useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { LoadingButton } from '@/components/ui/loading-button'
@@ -290,7 +291,7 @@ export function EmployeeEditModal({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                First Name *
+                First Name<RequiredMark />
               </label>
               <Input
                 value={form.firstName}
@@ -301,7 +302,7 @@ export function EmployeeEditModal({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Last Name *
+                Last Name<RequiredMark />
               </label>
               <Input
                 value={form.lastName}

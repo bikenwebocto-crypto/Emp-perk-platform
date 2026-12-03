@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { use, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -495,7 +496,7 @@ const handleEditOffer = (offer: any) => {
       )}
 
       <ConfirmDialog open={!!revokeOffer} title="Revoke offer" message={`Revoke ${revokeOffer?.title ?? 'this offer'} and notify the merchant?`} confirmLabel="Revoke" loading={revoking} onConfirm={handleRevoke} onCancel={() => { if (!revoking) { setRevokeOffer(null); setRevokeReason('') } }}>
-        <label className="text-sm font-medium" htmlFor="revoke-reason">Reason for revocation *</label>
+        <label className="text-sm font-medium" htmlFor="revoke-reason">Reason for revocation<RequiredMark /></label>
         <textarea id="revoke-reason" className="mt-2 flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm" value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} disabled={revoking} />
       </ConfirmDialog>
       <ConfirmDialog
@@ -513,7 +514,7 @@ const handleEditOffer = (offer: any) => {
       >
         <div className="space-y-2">
           <label className="text-sm font-medium">
-            Reason for deletion <span className="text-destructive">*</span>
+            Reason for deletion<RequiredMark />
           </label>
           <textarea
             className="flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"

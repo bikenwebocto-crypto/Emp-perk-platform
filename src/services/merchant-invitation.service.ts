@@ -1,7 +1,8 @@
 import { getAppUrl } from '@/lib/app-url'
 import { emailService } from '@/lib/email/email'
-import { createInviteToken } from '@/lib/auth/invite-token'
+import { issueInviteToken, type IssuedInviteToken } from '@/lib/auth/invite-token'
 import { createAuditLog } from '@/services/audit-log.service'
+import { prisma } from '@/lib/prisma'
 import { firstName as firstWord, m01Welcome, m01bSelfSignupWelcome } from '@/emails/templates/merchant'
 
 export const MERCHANT_INVITE_SENT_ACTION = 'MERCHANT_INVITE_SENT'
@@ -20,9 +21,10 @@ export async function sendMerchantInvitation(params: {
   actorId?: string | null
 }): Promise<{ success: boolean; error?: string }> {
   let result: { success: boolean; error?: string }
+  let issued: IssuedInviteToken | null = null
   try {
-    const token = createInviteToken(params.merchantId, params.email, 'merchant')
-    const setPasswordUrl = `${getAppUrl()}/auth/invite?t=${encodeURIComponent(token)}`
+    issued = issueInviteToken(params.merchantId, params.email, 'merchant')
+    const setPasswordUrl = `${getAppUrl()}/auth/invite?t=${encodeURIComponent(issued.token)}`
     const { subject, html } = m01Welcome({
       firstName: firstWord(params.contactName),
       businessName: params.businessName,
@@ -38,6 +40,18 @@ export async function sendMerchantInvitation(params: {
   }
 
   if (!result.success) console.error('[MERCHANT_INVITE] email failed', params.email, result.error)
+
+  // Only a delivered link can be reminded about (M-04).
+  try {
+    await prisma.merchant.updateMany({
+      where: { id: params.merchantId },
+      data: result.success && issued
+        ? { inviteJti: issued.jti, inviteIssuedAt: new Date(), inviteExpiresAt: new Date(issued.exp * 1000) }
+        : { inviteJti: null, inviteIssuedAt: null, inviteExpiresAt: null },
+    })
+  } catch (err) {
+    console.error('[MERCHANT_INVITE] could not record invite', params.merchantId, err)
+  }
 
   await createAuditLog({
     actorType: params.actorId ? 'admin' : 'system',

@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -133,7 +134,7 @@ export function ChangePasswordCard({ endpoint = DEFAULT_ENDPOINT, className }: C
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label htmlFor="current-password" className="mb-1 block text-xs font-medium text-muted-foreground">
-                Current password
+                Current password<RequiredMark />
               </label>
               <PasswordInput
                 id="current-password"
@@ -145,7 +146,7 @@ export function ChangePasswordCard({ endpoint = DEFAULT_ENDPOINT, className }: C
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label htmlFor="new-password" className="mb-1 block text-xs font-medium text-muted-foreground">
-                  New password
+                  New password<RequiredMark />
                 </label>
                 <PasswordInput
                   id="new-password"
@@ -156,7 +157,7 @@ export function ChangePasswordCard({ endpoint = DEFAULT_ENDPOINT, className }: C
               </div>
               <div>
                 <label htmlFor="confirm-password" className="mb-1 block text-xs font-medium text-muted-foreground">
-                  Confirm new password
+                  Confirm new password<RequiredMark />
                 </label>
                 <PasswordInput
                   id="confirm-password"

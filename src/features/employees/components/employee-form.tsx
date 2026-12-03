@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -111,23 +112,23 @@ export function EmployeeForm() {
           <CardContent className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">First Name <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">First Name<RequiredMark /></label>
                 <Input className={inputClass('firstName')} value={form.firstName} onChange={(e) => setField('firstName', e.target.value)} placeholder="Alice" />
                 {errors.firstName && <p className="mt-1 text-xs text-destructive">{errors.firstName}</p>}
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">Last Name <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">Last Name<RequiredMark /></label>
                 <Input className={inputClass('lastName')} value={form.lastName} onChange={(e) => setField('lastName', e.target.value)} placeholder="Johnson" />
                 {errors.lastName && <p className="mt-1 text-xs text-destructive">{errors.lastName}</p>}
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Email <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Email<RequiredMark /></label>
               <Input type="email" className={inputClass('email')} value={form.email} onChange={(e) => setField('email', e.target.value)} placeholder="alice@company.com" />
               {errors.email && <p className="mt-1 text-xs text-destructive">{errors.email}</p>}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Department <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Department<RequiredMark /></label>
               <Input className={inputClass('department')} value={form.department} onChange={(e) => setField('department', e.target.value)} placeholder="e.g. Engineering, Marketing" />
               {errors.department && <p className="mt-1 text-xs text-destructive">{errors.department}</p>}
             </div>
@@ -151,7 +152,7 @@ export function EmployeeForm() {
           <CardHeader><CardTitle className="text-lg">Company Assignment</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">Company <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Company<RequiredMark /></label>
               <select
                 value={form.companyId}
                 onChange={(e) => setField('companyId', e.target.value)}

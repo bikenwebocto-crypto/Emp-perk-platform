@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, History, KeyRound, Loader2, ShieldCheck, UserCheck } from 'lucide-react'
@@ -151,7 +152,7 @@ export default function RecoveryApproverSettingsPage() {
                     <p className="text-sm text-muted-foreground">No other active Super Admin or Admin accounts are available.</p>
                   ) : (
                     <label className="block text-sm font-medium">
-                      Approver
+                      Approver<RequiredMark />
                       <select
                         value={selected}
                         onChange={(e) => setSelected(e.target.value)}
@@ -167,7 +168,7 @@ export default function RecoveryApproverSettingsPage() {
                     </label>
                   )}
                   <label className="block text-sm font-medium">
-                    Your authenticator code
+                    Your authenticator code<RequiredMark />
                     <input
                       value={code}
                       onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}

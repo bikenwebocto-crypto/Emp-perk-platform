@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, PoundSterling, X } from 'lucide-react'
@@ -146,7 +147,7 @@ export function RedemptionSavingsModal({ redemption, open, onOpenChange }: Props
                   <>
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-muted-foreground">
-                        Billing amount
+                        Billing amount<RequiredMark />
                       </label>
                       <Input
                         type="number"
@@ -159,7 +160,7 @@ export function RedemptionSavingsModal({ redemption, open, onOpenChange }: Props
                     </div>
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-muted-foreground">
-                        Savings amount
+                        Savings amount<RequiredMark />
                       </label>
                       <Input
                         type="number"

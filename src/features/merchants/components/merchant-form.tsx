@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useLead } from '@/hooks/queries/use-leads'
@@ -303,27 +304,27 @@ export function MerchantForm({ merchantId, initialData }: MerchantFormProps) {
           <CardHeader><CardTitle className="text-lg">Business Information</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">Business Name <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Business Name<RequiredMark /></label>
               <Input className={inputClass('businessName')} value={form.businessName} onChange={(e) => setField('businessName', e.target.value)} placeholder="e.g. Joe's Coffee Shop" />
               {errors.businessName && <p className="mt-1 text-xs text-destructive">{errors.businessName}</p>}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Email <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Email<RequiredMark /></label>
               <Input type="email" className={inputClass('email')} value={form.email} onChange={(e) => setField('email', e.target.value)} placeholder="contact@business.com" />
               {errors.email && <p className="mt-1 text-xs text-destructive">{errors.email}</p>}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Contact Name <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Contact Name<RequiredMark /></label>
               <Input className={inputClass('contactName')} value={form.contactName} onChange={(e) => setField('contactName', e.target.value)} placeholder="Full name" />
               {errors.contactName && <p className="mt-1 text-xs text-destructive">{errors.contactName}</p>}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Contact Phone <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Contact Phone<RequiredMark /></label>
               <PhoneInput value={form.contactPhone} onChange={(v) => setField('contactPhone', v)} invalid={!!errors.contactPhone} />
               {errors.contactPhone && <p className="mt-1 text-xs text-destructive">{errors.contactPhone}</p>}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Category <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Category<RequiredMark /></label>
               <select
                 value={form.categoryId}
                 onChange={(e) => setField('categoryId', e.target.value)}
@@ -362,7 +363,7 @@ export function MerchantForm({ merchantId, initialData }: MerchantFormProps) {
           <CardHeader><CardTitle className="text-lg">Address</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">Address Line 1 <span className="text-destructive">*</span></label>
+              <label className="mb-1 block text-sm font-medium">Address Line 1<RequiredMark /></label>
               <Input className={inputClass('addressLine1')} value={form.addressLine1} onChange={(e) => setField('addressLine1', e.target.value)} placeholder="123 Main Street" />
               {errors.addressLine1 && <p className="mt-1 text-xs text-destructive">{errors.addressLine1}</p>}
             </div>
@@ -372,7 +373,7 @@ export function MerchantForm({ merchantId, initialData }: MerchantFormProps) {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">City <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">City<RequiredMark /></label>
                 <Input className={inputClass('city')} value={form.city} onChange={(e) => setField('city', e.target.value)} placeholder="New York" />
                 {errors.city && <p className="mt-1 text-xs text-destructive">{errors.city}</p>}
               </div>
@@ -383,12 +384,12 @@ export function MerchantForm({ merchantId, initialData }: MerchantFormProps) {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Postal Code <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">Postal Code<RequiredMark /></label>
                 <Input className={inputClass('postalCode')} value={form.postalCode} onChange={(e) => setField('postalCode', e.target.value)} placeholder="10001" />
                 {errors.postalCode && <p className="mt-1 text-xs text-destructive">{errors.postalCode}</p>}
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">Country <span className="text-destructive">*</span></label>
+                <label className="mb-1 block text-sm font-medium">Country<RequiredMark /></label>
                 <Input className={inputClass('country')} value={form.country} onChange={(e) => setField('country', e.target.value)} placeholder="United States" />
                 {errors.country && <p className="mt-1 text-xs text-destructive">{errors.country}</p>}
               </div>

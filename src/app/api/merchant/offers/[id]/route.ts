@@ -19,7 +19,7 @@ import {
   withBranchSelection,
   withChannelDetails,
 } from '@/lib/offers/channel';
-import { validateBranchSelection } from '@/lib/offers/channel.server';
+import { requiredBranchesError, validateBranchSelection } from '@/lib/offers/channel.server';
 import {
   firstFlatDiscountError,
   firstPercentDiscountError,
@@ -215,6 +215,10 @@ export async function PATCH(
         forSubmit: existing.status === "AWAITING_APPROVAL",
       });
       if (branchError) return badRequest(branchError);
+      if (existing.status === "AWAITING_APPROVAL") {
+        const missing = await requiredBranchesError(merchant.id, branchSelection.value.channel);
+        if (missing) return badRequest(missing, "channel");
+      }
     }
 
     // Validate the flat discount against the values that will actually be stored

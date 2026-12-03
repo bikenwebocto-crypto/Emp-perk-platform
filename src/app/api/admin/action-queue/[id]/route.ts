@@ -6,7 +6,7 @@ import { createAuditLog } from "@/services/audit-log.service";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { getEntityKindFromReferenceType } from "@/lib/action-queue-types";
 import { ensureOfferQRCode } from "@/lib/offer-qr";
-import { replaceOverlappingEvergreenBranches, resolveOfferBranches } from "@/lib/offers/channel.server";
+import { replaceOverlappingEvergreenBranches, requiredBranchesError, resolveOfferBranches } from "@/lib/offers/channel.server";
 import { branchSelectionFromConfig, channelUsesBranches } from "@/lib/offers/channel";
 import { isEvergreenOffer, isEvergreenRange } from "@/lib/offers/evergreen";
 import * as mail from '@/emails/templates/merchant';
@@ -580,12 +580,19 @@ async function validateMerchantOfferApproval(
         : "This merchant must have a live Forever offer before approving a regular or Flash offer.",
     );
   }
+}
 
-  if (remainingLiveOffers.length >= 5) {
+/** The branches the channel needs (C18) may have been removed since submission, or never existed. */
+async function assertOfferBranchesExist(offer: {
+  merchantId: string;
+  redemption: { redemptionType: string | null; configuration: unknown } | null;
+}) {
+  if (!offer.redemption) return;
+  const { channel } = branchSelectionFromConfig(offer.redemption.redemptionType, offer.redemption.configuration);
+  const error = await requiredBranchesError(offer.merchantId, channel);
+  if (error) {
     throw new OfferApprovalValidationError(
-      isUpcomingForeverOffer
-        ? "This merchant already has 5 live offers. The first Forever offer cannot be approved until a live offer is replaced or removed."
-        : "This merchant already has 5 live offers. Approval is blocked because the total live count would exceed 5.",
+      `This offer can't be approved until the merchant fixes their branches. ${error}`,
     );
   }
 }
@@ -692,6 +699,8 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
             'Assign an active platform category to the merchant before approving this offer.',
           );
         }
+
+        await assertOfferBranchesExist(offer);
 
         console.log(`[FIRST_OFFER_APPROVAL] ✅ Offer found:`, {
           id: offer.id,
@@ -857,6 +866,8 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
             'Assign an active platform category to the merchant before approving this offer.',
           );
         }
+
+        await assertOfferBranchesExist(newOffer);
 
         console.log(`[OFFER_REPLACEMENT] ✅ New offer found:`, {
           id: newOffer.id,

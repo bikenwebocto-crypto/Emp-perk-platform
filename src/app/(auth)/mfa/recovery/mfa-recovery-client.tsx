@@ -1,5 +1,6 @@
 'use client';
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { supabase } from '@/lib/supabase/client';
 
@@ -143,7 +144,7 @@ export function MfaRecoveryClient() {
             {request?.status === 'OTP_SENT' && (
               <form onSubmit={verifyCode} className="space-y-4">
                 <label className="block text-sm font-medium text-slate-700">
-                  Enter the 6-digit code we emailed to your registered address
+                  Enter the 6-digit code we emailed to your registered address<RequiredMark />
                   <input
                     value={code}
                     onChange={(event) => setCode(event.target.value.trim())}
@@ -198,7 +199,7 @@ export function MfaRecoveryClient() {
             {showForm && (
               <form onSubmit={submitRequest} className="space-y-4">
                 <label className="block text-sm font-medium text-slate-700">
-                  Why do you need to reset your authenticator?
+                  Why do you need to reset your authenticator?<RequiredMark />
                   <textarea
                     value={reason}
                     onChange={(event) => setReason(event.target.value)}

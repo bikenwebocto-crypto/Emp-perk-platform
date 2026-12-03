@@ -508,7 +508,11 @@ model Merchant {
   leftAt              DateTime?
   readOnlyEndsAt      DateTime?
   dataDeletedAt       DateTime?
-  actionQueueItems    ActionQueueItem[]
+  /// Latest delivered set-password link, so M-04 can resend the same one.
+  inviteJti           String?                      @db.VarChar(128)
+  inviteIssuedAt      DateTime?
+  inviteExpiresAt     DateTime?
+  actionQueueItems   ActionQueueItem[]
   deactivationRequests MerchantDeactivationRequest[]
   audits              AuditLog[]                   @relation("MerchantAuditLogs")
   heroBanners         HeroBanner[]

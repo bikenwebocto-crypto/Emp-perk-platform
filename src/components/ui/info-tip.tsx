@@ -53,6 +53,11 @@ export function InfoTip({
   )
 }
 
+/** The one required-field asterisk used by every form. */
+export function RequiredMark() {
+  return <span className="ml-0.5 text-destructive">*</span>
+}
+
 /** Form label with optional required marker and info tooltip. */
 export function FieldLabel({
   children,
@@ -71,7 +76,7 @@ export function FieldLabel({
     <div className={cn('mb-1 flex items-center gap-1.5', className)}>
       <label htmlFor={htmlFor} className="text-sm font-medium">
         {children}
-        {required && <span className="ml-0.5 text-destructive">*</span>}
+        {required && <RequiredMark />}
       </label>
       {info && <InfoTip label={`About ${typeof children === 'string' ? children : 'this field'}`}>{info}</InfoTip>}
     </div>

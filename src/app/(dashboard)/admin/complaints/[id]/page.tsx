@@ -1,5 +1,6 @@
 "use client";
 
+import { FieldLabel } from '@/components/ui/info-tip'
 import { use, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -361,7 +362,9 @@ export default function AdminComplaintDetailPage({
             </DialogDescription>
           </DialogHeader>
           <div>
+            <FieldLabel htmlFor="complaint-note" required>{isReject ? "Rejection reason" : "Resolution notes"}</FieldLabel>
             <textarea
+              id="complaint-note"
               ref={noteRef}
               rows={4}
               autoFocus

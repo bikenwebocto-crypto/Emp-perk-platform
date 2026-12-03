@@ -1,4 +1,5 @@
 "use client";
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
@@ -144,7 +145,7 @@ export function SetPasswordClient({ branding }: SetPasswordClientProps) {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="set-password" className="text-sm font-medium">
-                Password
+                Password<RequiredMark />
               </label>
               <div className="relative">
                 <Input
@@ -169,7 +170,7 @@ export function SetPasswordClient({ branding }: SetPasswordClientProps) {
             </div>
             <div className="space-y-1.5">
               <label htmlFor="set-password-confirm" className="text-sm font-medium">
-                Confirm password
+                Confirm password<RequiredMark />
               </label>
               <Input
                 id="set-password-confirm"

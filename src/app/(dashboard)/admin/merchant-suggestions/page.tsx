@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
@@ -647,7 +648,7 @@ function DrawerBody({ id }: { id: string }) {
       <div className="space-y-3 border-t p-6">
         {pendingStatus === 'REJECTED' && (
           <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="rejection-reason">Rejection reason</label>
+            <label className="text-sm font-medium" htmlFor="rejection-reason">Rejection reason<RequiredMark /></label>
             <Textarea
               id="rejection-reason"
               value={rejectionReason}

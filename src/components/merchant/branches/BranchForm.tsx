@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState, useEffect, useRef } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -325,7 +326,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
               </div>
               {onlineMode === 'RADIUS' && (
                 <div className="max-w-xs">
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">Delivery radius (km) *</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">Delivery radius (km)<RequiredMark /></label>
                   <Input
                     type="number"
                     min={1}
@@ -350,7 +351,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
         </CardHeader>
         <CardContent className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">Branch Name *</label>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">Branch Name<RequiredMark /></label>
             <Input
               value={values.name}
               onChange={(e) => setField('name', e.target.value)}
@@ -405,7 +406,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
                 </Button>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Address Line 1 *</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Address Line 1<RequiredMark /></label>
                 <Input
                   value={values.addressLine1}
                   onChange={(e) => setField('addressLine1', e.target.value)}
@@ -423,7 +424,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">City *</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">City<RequiredMark /></label>
                   <Input value={values.city} onChange={(e) => setField('city', e.target.value)} />
                   {errors.city && <p className="mt-1 text-xs text-destructive">{errors.city}</p>}
                 </div>
@@ -437,7 +438,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Country *</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Country<RequiredMark /></label>
                 <Input
                   value={values.country}
                   onChange={(e) => setField('country', e.target.value)}
@@ -495,7 +496,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Latitude *</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Latitude<RequiredMark /></label>
                 <Input
                   type="number"
                   step="0.000001"
@@ -506,7 +507,7 @@ export function BranchForm({ initialValues, errors = {}, submitting, isEdit, onS
                 {errors.latitude && <p className="mt-1 text-xs text-destructive">{errors.latitude}</p>}
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Longitude *</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Longitude<RequiredMark /></label>
                 <Input
                   type="number"
                   step="0.000001"

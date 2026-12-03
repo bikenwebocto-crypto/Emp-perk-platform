@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { activeInStoreBranchWhere, isPhysicalBranch } from '@/lib/branch-helpers';
+import { activeInStoreBranchWhere, isOnlineBranch, isPhysicalBranch, ONLINE_BRANCH_TYPES } from '@/lib/branch-helpers';
 import { notEndedBy } from '@/lib/offers/end-date';
 import { isEvergreenOffer } from '@/lib/offers/evergreen';
 import { coverageFromRedemption, getEvergreenCoverage, isBranchCovered } from '@/lib/offers/visible-merchants';
@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import {
   branchSelectionError,
   branchSelectionFromConfig,
+  channelHasOnlineCode,
   channelUsesBranches,
   evergreenBranchCoveredMessage,
   evergreenBranchLinkedMessage,
@@ -28,14 +29,13 @@ import {
  * LIVE offers that depend on this branch, so it must not be deactivated or deleted.
  *   - In-store branch: offers (In-store / Both) that picked it, or that apply to
  *     all branches when it is the last active in-store branch left.
- *   - Online branch (legacy): no offers depend on it — online offers carry
- *     their own website link and code.
+ *   - Online branch: Online / Both offers, when it is the last active
+ *     online branch left.
  */
 export async function getLiveOffersLinkedToBranch(
   merchantId: string,
   branch: { id: string; branchType: string },
 ): Promise<{ id: string; title: string }[]> {
-  if (branch.branchType === "ONLINE") return [];
   const offers = await prisma.merchantOffer.findMany({
     where: { merchantId, deletedAt: null, status: "LIVE", AND: [notEndedBy(new Date())] },
     select: {
@@ -45,6 +45,19 @@ export async function getLiveOffersLinkedToBranch(
     },
   });
 
+  const isLastActiveOnline =
+    isOnlineBranch(branch.branchType) &&
+    (await prisma.merchantBranch.count({
+      where: {
+        merchantId,
+        branchType: { in: [...ONLINE_BRANCH_TYPES] },
+        status: "ACTIVE",
+        isActive: true,
+        deletedAt: null,
+        id: { not: branch.id },
+      },
+    })) === 0;
+
   let isLastActiveInStore: boolean | null = null;
   const linked: { id: string; title: string }[] = [];
   for (const offer of offers) {
@@ -52,7 +65,11 @@ export async function getLiveOffersLinkedToBranch(
       offer.redemption?.redemptionType,
       offer.redemption?.configuration,
     );
-    if (!channelUsesBranches(sel.channel)) continue;
+    if (isLastActiveOnline && offer.redemption && channelHasOnlineCode(sel.channel)) {
+      linked.push({ id: offer.id, title: offer.title });
+      continue;
+    }
+    if (branch.branchType === "ONLINE" || !channelUsesBranches(sel.channel)) continue;
     if (!sel.allBranches) {
       if (sel.branchIds.includes(branch.id)) linked.push({ id: offer.id, title: offer.title });
       continue;

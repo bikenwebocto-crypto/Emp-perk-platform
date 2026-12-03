@@ -1,4 +1,5 @@
 "use client";
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -49,7 +50,7 @@ function Field({
     <div className="space-y-1.5">
       <label htmlFor={id} className="text-sm font-medium">
         {label}
-        {required && <span className="text-red-600"> *</span>}
+        {required && <RequiredMark />}
       </label>
       {children}
       {error && <p className="text-xs text-red-600">{error}</p>}

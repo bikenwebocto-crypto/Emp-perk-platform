@@ -1,4 +1,5 @@
 'use client'
+import { FieldLabel } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { PhoneCall, XCircle, ArrowRightCircle } from 'lucide-react'
@@ -92,7 +93,9 @@ export function LeadActions({ lead, compact = false }: { lead: Pick<Lead, 'id' |
         onConfirm={confirm}
         onCancel={close}
       >
+        <FieldLabel htmlFor="lead-reason" required={pending === 'REJECTED'}>{pending === 'REJECTED' ? 'Reason' : 'Internal note'}</FieldLabel>
         <Textarea
+          id="lead-reason"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           maxLength={2000}

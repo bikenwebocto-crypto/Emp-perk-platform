@@ -1,5 +1,6 @@
 'use client'
 
+import { FieldLabel } from '@/components/ui/info-tip'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
@@ -330,7 +331,9 @@ function ApprovalDrawer({ id }: { id: string }) {
           </div>
         ) : pending === 'reject' ? (
           <div className="space-y-2">
+            <FieldLabel htmlFor="approval-reject-reason" required>Rejection reason</FieldLabel>
             <Textarea
+              id="approval-reject-reason"
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="Reason for rejection (required, sent to the admin)"

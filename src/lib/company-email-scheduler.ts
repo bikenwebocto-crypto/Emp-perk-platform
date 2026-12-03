@@ -1,13 +1,15 @@
+import { createHash } from 'crypto'
 import { Prisma } from '@prisma/client'
 import { signInviteToken } from '@/lib/auth/invite-token'
 import { getAppUrl } from '@/lib/app-url'
 import { emailService } from '@/lib/email/email'
+import { isRecipientAllowed } from '@/lib/email/recipient-allowlist'
 import { prisma } from '@/lib/prisma'
 import { signOutAuthUsers } from '@/app/api/admin/accounts/helpers'
 import * as mail from '@/emails/templates/company'
 import { notifyTeam } from '@/lib/internal-notifications'
 import { createAuditLog } from '@/services/audit-log.service'
-import { CATCHUP_HOURS, RETRY_AFTER_MS, claim, complete, type SchedulerResult } from '@/lib/merchant-email-scheduler'
+import { CATCHUP_HOURS, MAX_ATTEMPTS, claim, complete, retryableDispatch, skip, type SchedulerResult } from '@/lib/merchant-email-scheduler'
 
 /**
  * Company lifecycle emails run by the hourly cron endpoint (V1):
@@ -27,7 +29,7 @@ type Handler = (now: Date, result: SchedulerResult) => Promise<void>
 
 async function failedRetryIds(emailId: string, now: Date): Promise<string[]> {
   const rows = await prisma.scheduledEmailDispatch.findMany({
-    where: { emailId, status: 'FAILED', updatedAt: { lte: new Date(now.getTime() - RETRY_AFTER_MS) } },
+    where: { emailId, ...retryableDispatch(now) },
     select: { subjectId: true },
   })
   return rows.map((r) => r.subjectId)
@@ -58,17 +60,51 @@ async function dispatch(
   }
 }
 
-/** Sends the same message to several recipients; fails if any recipient fails. */
-async function sendAll(
+/**
+ * True when this was already delivered under the old key (before the key
+ * included the invite or cancellation it belongs to), so it is not resent.
+ */
+async function deliveredUnderOldKey(emailId: string, subjectId: string, occurrence: string, since?: Date | null): Promise<boolean> {
+  const row = await prisma.scheduledEmailDispatch.findFirst({
+    where: { emailId, subjectId, occurrence, status: 'DELIVERED', ...(since ? { createdAt: { gte: since } } : {}) },
+    select: { id: true },
+  })
+  return !!row
+}
+
+/**
+ * Sends to several people, tracking each one in the ledger so a retry only goes
+ * to those who have not received it. Returns true when nothing is left to send.
+ */
+async function dispatchEach(
+  result: SchedulerResult,
+  emailId: string,
+  subjectId: string,
+  occurrence: string,
   recipients: Array<{ to: string; build: () => { subject: string; html: string } }>,
-): Promise<{ success: boolean; error?: string }> {
-  const failures: string[] = []
-  for (const r of recipients) {
-    const email = r.build()
-    const sent = await emailService.sendEmail({ to: r.to, subject: email.subject, html: email.html })
-    if (!sent.success) failures.push(String(sent.error ?? 'rejected'))
+): Promise<boolean> {
+  let settled = true
+  for (const { to, build } of recipients) {
+    // Staging guard: not claimed and not counted as a failure.
+    if (!isRecipientAllowed(to)) {
+      skip(result)
+      settled = false
+      continue
+    }
+    // Hashed so the ledger holds no email address.
+    const key = `${occurrence}:${createHash('sha256').update(to.trim().toLowerCase()).digest('hex').slice(0, 16)}`
+    const delivered = await dispatch(result, emailId, subjectId, key, () => {
+      const email = build()
+      return emailService.sendEmail({ to, subject: email.subject, html: email.html })
+    })
+    if (delivered) continue
+    const row = await prisma.scheduledEmailDispatch.findFirst({
+      where: { emailId, subjectId, occurrence: key },
+      select: { status: true, attempts: true },
+    })
+    if (row?.status !== 'DELIVERED' && (row?.attempts ?? 0) < MAX_ATTEMPTS) settled = false
   }
-  return failures.length ? { success: false, error: failures.join('; ') } : { success: true }
+  return settled
 }
 
 async function usedInvite(adminId: string, jti: string): Promise<boolean> {
@@ -215,10 +251,12 @@ const sendC13: Handler = async (now, result) => {
       continue
     }
     const deletionDate = new Date(endedAt.getTime() + READ_ONLY_DAYS * 24 * HOUR)
-    await dispatch(result, 'C-13', company.id, 'access-ended', () => sendAll(recipients.map((a) => ({
+    if (await deliveredUnderOldKey('C-13', company.id, 'access-ended', endedAt)) continue
+    // Keyed by endedAt so a later cancellation of the same company sends again.
+    await dispatchEach(result, 'C-13', company.id, `access-ended:${endedAt.toISOString()}`, recipients.map((a) => ({
       to: a.account!.email,
       build: () => mail.c13AccessEnded({ firstName: a.firstName, companyName: company.name, accessEndedAt: endedAt, deletionDate }),
-    }))))
+    })))
   }
 }
 
@@ -290,12 +328,13 @@ const sendC14: Handler = async (now, result) => {
   for (const notice of notices) {
     const recipients = Array.isArray(notice.recipients) ? (notice.recipients as Array<{ email: string; firstName?: string }>) : []
     if (!recipients.length) continue // already delivered and purged
-    const delivered = await dispatch(result, 'C-14', notice.companyId, 'data-deleted', () => sendAll(recipients.map((r) => ({
-      to: r.email,
-      build: () => mail.c14DataDeleted({ firstName: r.firstName, companyName: notice.companyName, deletedAt: notice.createdAt }),
-    }))))
-    // Recipient details are purged as soon as delivery is complete.
-    if (delivered) await prisma.companyDeletionNotice.update({ where: { id: notice.id }, data: { recipients: Prisma.DbNull } })
+    const settled = (await deliveredUnderOldKey('C-14', notice.companyId, 'data-deleted')) ||
+      (await dispatchEach(result, 'C-14', notice.companyId, 'data-deleted', recipients.map((r) => ({
+        to: r.email,
+        build: () => mail.c14DataDeleted({ firstName: r.firstName, companyName: notice.companyName, deletedAt: notice.createdAt }),
+      }))))
+    // Recipient details are purged once nothing is left to send.
+    if (settled) await prisma.companyDeletionNotice.update({ where: { id: notice.id }, data: { recipients: Prisma.DbNull } })
   }
 }
 

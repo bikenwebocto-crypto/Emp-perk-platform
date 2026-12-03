@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -177,14 +178,14 @@ export default function EmployeeProfilePage() {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">First name</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">First name<RequiredMark /></label>
                 <Input
                   value={values.firstName ?? ''}
                   onChange={(e) => setField('firstName', e.target.value)}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Last name</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Last name<RequiredMark /></label>
                 <Input
                   value={values.lastName ?? ''}
                   onChange={(e) => setField('lastName', e.target.value)}

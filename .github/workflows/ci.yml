@@ -223,7 +223,7 @@ jobs:
           # standalone server binds 0.0.0.0 and never advertises the internal host.
           environment-variables: |
             HOSTNAME=0.0.0.0
-            EMAIL_RECIPIENT_ALLOWLIST=mailinator.com,gmail.com,yourcompany.com
+            EMAIL_RECIPIENT_ALLOWLIST=mailinator.com
 
       # ----------------------------------------------------------
       # ECS - Deploy

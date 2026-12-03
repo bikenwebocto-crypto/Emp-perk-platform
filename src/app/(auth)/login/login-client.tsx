@@ -1,4 +1,5 @@
 "use client";
+import { RequiredMark } from '@/components/ui/info-tip'
 import { supabase } from "@/lib/supabase/client";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -356,7 +357,7 @@ export function LoginClient({ branding }: LoginClientProps) {
           <form onSubmit={handleUpdatePassword} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="new-password" className="text-sm font-medium">
-                New password
+                New password<RequiredMark />
               </label>
               <PasswordInput
                 id="new-password"
@@ -369,7 +370,7 @@ export function LoginClient({ branding }: LoginClientProps) {
             </div>
             <div className="space-y-1.5">
               <label htmlFor="new-password-confirm" className="text-sm font-medium">
-                Confirm new password
+                Confirm new password<RequiredMark />
               </label>
               <PasswordInput
                 id="new-password-confirm"
@@ -382,7 +383,7 @@ export function LoginClient({ branding }: LoginClientProps) {
             {mfaFactorId && (
               <div className="space-y-1.5">
                 <label htmlFor="reset-mfa-code" className="text-sm font-medium">
-                  Authenticator code
+                  Authenticator code<RequiredMark />
                 </label>
                 <Input
                   id="reset-mfa-code"
@@ -420,7 +421,7 @@ export function LoginClient({ branding }: LoginClientProps) {
           <form onSubmit={handleSignIn} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="login-email" className="text-sm font-medium">
-                Email address
+                Email address<RequiredMark />
               </label>
               <Input
                 id="login-email"
@@ -436,7 +437,7 @@ export function LoginClient({ branding }: LoginClientProps) {
             </div>
             <div className="space-y-1.5">
               <label htmlFor="login-password" className="text-sm font-medium">
-                Password
+                Password<RequiredMark />
               </label>
               <PasswordInput
                 id="login-password"

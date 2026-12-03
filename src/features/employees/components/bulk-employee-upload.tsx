@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, CheckCircle2, Download, Loader2, Pencil, Trash2, XCircle } from 'lucide-react'
@@ -20,6 +21,7 @@ import {
 } from '@/hooks/queries/use-employees'
 import { showToast } from '@/hooks/use-toast'
 import { cn } from '@/utils/cn'
+import { uploadInChunks } from '@/lib/employees/bulk-chunks'
 import type { BulkRowError, BulkRowField, BulkRowInput } from '@/lib/employees/bulk-validate'
 
 const PAGE_SIZE = 50
@@ -112,6 +114,9 @@ export function BulkEmployeeUpload({ open, onOpenChange, companyId: fixedCompany
   const [tab, setTab] = useState<Tab>('all')
   const [page, setPage] = useState(1)
   const [validating, setValidating] = useState(false)
+  // Rows confirmed so far while an upload is running; null when idle.
+  const [progress, setProgress] = useState<number | null>(null)
+  const uploading = progress !== null
   const [result, setResult] = useState<BulkCreateResponse | null>(null)
   const [submitted, setSubmitted] = useState<ReviewRow[]>([])
   const [confirmClose, setConfirmClose] = useState(false)
@@ -288,15 +293,22 @@ export function BulkEmployeeUpload({ open, onOpenChange, companyId: fixedCompany
     })
 
   const handleUpload = async () => {
-    if (selectedRows.length === 0 || validating) return
+    if (selectedRows.length === 0 || validating || uploading) return
+    setProgress(0)
     try {
-      const res = await createMutation.mutateAsync({ companyId, rows: selectedRows.map(toInput) })
+      const res = await uploadInChunks(
+        selectedRows.map(toInput),
+        (chunk) => createMutation.mutateAsync({ companyId, ...chunk }),
+        setProgress,
+      )
       setSubmitted(selectedRows)
       setResult(res)
       setEditingId(null)
       setStep('result')
     } catch (err) {
       showToast({ type: 'error', title: 'Upload failed', description: (err as Error).message })
+    } finally {
+      setProgress(null)
     }
   }
 
@@ -361,7 +373,7 @@ export function BulkEmployeeUpload({ open, onOpenChange, companyId: fixedCompany
   }
 
   const requestClose = () => {
-    if (createMutation.isPending) return
+    if (uploading) return
     if (hasUnsavedRows) {
       setConfirmClose(true)
       return
@@ -394,7 +406,7 @@ export function BulkEmployeeUpload({ open, onOpenChange, companyId: fixedCompany
             {!fixedCompanyId && (
               <div>
                 <label className="mb-1 block text-sm font-medium">
-                  Company <span className="text-destructive">*</span>
+                  Company<RequiredMark />
                 </label>
                 <select
                   value={pickedCompanyId}
@@ -600,14 +612,14 @@ export function BulkEmployeeUpload({ open, onOpenChange, companyId: fixedCompany
                 {selectedRows.length} of {counts.valid} valid row(s) selected
               </p>
               <div className="flex gap-2">
-                <Button variant="outline" onClick={requestClose} disabled={createMutation.isPending}>
+                <Button variant="outline" onClick={requestClose} disabled={uploading}>
                   Cancel
                 </Button>
                 <LoadingButton
                   onClick={handleUpload}
                   disabled={selectedRows.length === 0 || validating}
-                  loading={createMutation.isPending}
-                  loadingText="Uploading..."
+                  loading={uploading}
+                  loadingText={`Uploading ${progress ?? 0} of ${selectedRows.length}...`}
                 >
                   Upload {selectedRows.length} selected
                 </LoadingButton>

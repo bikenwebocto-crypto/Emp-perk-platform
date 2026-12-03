@@ -1,5 +1,6 @@
 'use client';
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
@@ -151,7 +152,7 @@ export function MfaSetupClient() {
 
             <form onSubmit={handleVerify} className="mt-6 space-y-4">
               <label className="block text-sm font-medium text-slate-700">
-                6-digit code from your authenticator
+                6-digit code from your authenticator<RequiredMark />
                 <input
                   value={code}
                   onChange={(event) => setCode(event.target.value.trim())}

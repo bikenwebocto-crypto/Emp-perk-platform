@@ -22,8 +22,8 @@ describe('merchant cron against real Postgres + real SMTP', () => {
     it.each([
       ['47h50m after invite -> not yet', 47.8, 0],
       ['48h10m after invite -> sent', 48.2, 1],
-      ['119h after invite -> inside catch-up window, sent', 119, 1],
-      ['125h after invite -> past catch-up, not sent', 125, 0],
+      ['71h after invite -> link still valid, sent', 71, 1],
+      ['73h after invite -> link expired, not sent', 73, 0],
     ])('%s', async (_n, hours, expected) => {
       const { merchant, email } = await makeMerchant({ createdAt: hoursAgo(hours + 1) })
       await recordInviteSent(merchant.id, hoursAgo(hours))

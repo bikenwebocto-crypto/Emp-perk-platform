@@ -35,6 +35,11 @@ export async function makeMerchant(o: {
 }
 
 export async function recordInviteSent(merchantId: string, at: Date) {
+  // M-04 re-signs the stored link, which is valid for 72h from when it was sent.
+  await prisma.merchant.update({
+    where: { id: merchantId },
+    data: { inviteJti: `jti-${merchantId}`, inviteIssuedAt: at, inviteExpiresAt: new Date(at.getTime() + 72 * 3600_000) },
+  })
   await prisma.auditLog.create({
     data: { actorType: 'ADMIN', merchantId, action: 'MERCHANT_INVITE_SENT', entityType: 'merchant', entityId: merchantId, createdAt: at },
   })

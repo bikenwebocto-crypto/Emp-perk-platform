@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { InfoTip } from "@/components/ui/info-tip";
+import { InfoTip, RequiredMark } from "@/components/ui/info-tip";
 import { PageHeader } from "@/components/shared/page-header";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { showToast } from "@/hooks/use-toast";
@@ -820,7 +820,7 @@ export default function MerchantRedemptionsPage() {
         {rejectFor && (
           <div className="mt-3">
             <label className="mb-1 block text-xs font-medium">
-              Rejection reason *
+              Rejection reason<RequiredMark />
             </label>
             <textarea
               rows={2}

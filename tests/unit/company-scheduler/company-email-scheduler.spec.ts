@@ -4,7 +4,7 @@ const H = 60 * 60 * 1000
 const db = vi.hoisted(() => ({
   prisma: {
     scheduledEmailRun: { create: vi.fn(), update: vi.fn() },
-    scheduledEmailDispatch: { findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    scheduledEmailDispatch: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     companyAdmin: { findMany: vi.fn(), updateMany: vi.fn() },
     company: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     employee: { findMany: vi.fn(), updateMany: vi.fn() },
@@ -35,6 +35,7 @@ function reset() {
   p.scheduledEmailRun.create.mockResolvedValue({ id: 'run1' })
   p.scheduledEmailRun.update.mockResolvedValue({})
   p.scheduledEmailDispatch.findMany.mockResolvedValue([])
+  p.scheduledEmailDispatch.findFirst.mockResolvedValue(null)
   p.scheduledEmailDispatch.create.mockResolvedValue({})
   p.scheduledEmailDispatch.update.mockResolvedValue({})
   p.companyAdmin.findMany.mockResolvedValue([])
@@ -123,6 +124,48 @@ describe('company email scheduler', () => {
     await runCompanyEmailScheduler()
     expect(order).toEqual(['delete', 'email'])
     expect(db.prisma.companyDeletionNotice.update).toHaveBeenCalled() // recipients purged after delivery
+  })
+
+  const endedCompany = (accessEndedAt: Date) => ({
+    id: 'c1', name: 'Co', accessEndedAt,
+    companyAdmins: [{ firstName: 'Ann', account: { email: 'ann@co.test' } }, { firstName: 'Bo', account: { email: 'bo@co.test' } }],
+  })
+  const keys = () => db.prisma.scheduledEmailDispatch.create.mock.calls.map((c) => c[0].data.occurrence as string)
+
+  it('C-13 tracks each recipient, keyed by the cancellation it belongs to', async () => {
+    db.prisma.scheduledEmailDispatch.create.mockClear()
+    db.sendEmail.mockClear()
+    const endedAt = new Date()
+    db.prisma.company.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([endedCompany(endedAt)])
+    db.sendEmail.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false, error: 'bounce' })
+    const r = await runCompanyEmailScheduler()
+    expect(r).toMatchObject({ delivered: 1, failed: 1 })
+    expect(new Set(keys()).size).toBe(2)
+    for (const key of keys()) {
+      expect(key).toContain(`access-ended:${endedAt.toISOString()}:`)
+      expect(key).not.toContain('@')
+      expect(key.length).toBeLessThanOrEqual(128)
+    }
+  })
+
+  it('C-13 already delivered under the old key is not resent', async () => {
+    db.sendEmail.mockClear()
+    db.prisma.company.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([endedCompany(new Date())])
+    db.prisma.scheduledEmailDispatch.findFirst.mockResolvedValueOnce({ id: 'old' })
+    await runCompanyEmailScheduler()
+    expect(db.sendEmail).not.toHaveBeenCalled()
+  })
+
+  it('non-allowlisted recipients are skipped, not failed or claimed', async () => {
+    db.prisma.scheduledEmailDispatch.create.mockClear()
+    db.sendEmail.mockClear()
+    process.env.EMAIL_RECIPIENT_ALLOWLIST = 'mailinator.com'
+    db.prisma.company.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([endedCompany(new Date())])
+    const r = await runCompanyEmailScheduler()
+    delete process.env.EMAIL_RECIPIENT_ALLOWLIST
+    expect(r).toMatchObject({ attempted: 0, failed: 0, skippedCount: 2 })
+    expect(db.sendEmail).not.toHaveBeenCalled()
+    expect(db.prisma.scheduledEmailDispatch.create).not.toHaveBeenCalled()
   })
 
   it('C-14 does not email when deletion fails', async () => {

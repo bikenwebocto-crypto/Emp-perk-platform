@@ -1,5 +1,6 @@
 'use client'
 
+import { FieldLabel } from '@/components/ui/info-tip'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
@@ -167,7 +168,9 @@ function MeetingLinkEditor({
       <div className="space-y-2">
         {editing ? (
           <>
+            <FieldLabel htmlFor="booking-meeting-link" required>Meeting link</FieldLabel>
             <input
+              id="booking-meeting-link"
               type="url"
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -921,7 +924,9 @@ function RescheduleSection({
       info="Move the meeting to another open slot (Nicosia time). The requester is emailed the new time in their own timezone. To only change the link, use Meeting link above."
     >
       <div className="space-y-2">
+        <FieldLabel htmlFor="reschedule-date" required>Date</FieldLabel>
         <input
+          id="reschedule-date"
           type="date"
           value={date}
           min={minDate}
@@ -938,21 +943,27 @@ function RescheduleSection({
         ) : slots.length === 0 ? (
           <p className="text-sm text-muted-foreground">No open slots on this day.</p>
         ) : (
-          <select
-            value={selectedSlot}
-            onChange={(e) => setSelectedSlot(e.target.value)}
-            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-          >
-            <option value="">Select a time…</option>
-            {slots.map((s) => (
-              <option key={s.startsAt} value={s.startsAt}>
-                {slotTime(s.startsAt)}
-              </option>
-            ))}
-          </select>
+          <div>
+            <FieldLabel htmlFor="reschedule-time" required>Time</FieldLabel>
+            <select
+              id="reschedule-time"
+              value={selectedSlot}
+              onChange={(e) => setSelectedSlot(e.target.value)}
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            >
+              <option value="">Select a time…</option>
+              {slots.map((s) => (
+                <option key={s.startsAt} value={s.startsAt}>
+                  {slotTime(s.startsAt)}
+                </option>
+              ))}
+            </select>
+          </div>
         )}
         <div>
+          <FieldLabel htmlFor="reschedule-link" required>Meeting link</FieldLabel>
           <input
+            id="reschedule-link"
             type="url"
             value={meetingLink}
             onChange={(e) => {

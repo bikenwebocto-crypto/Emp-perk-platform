@@ -15,6 +15,7 @@ export type AuditAlertKind =
   | 'delivery_failed'
   | 'queue_backlog'
   | 'integrity_check_failed'
+  | 'scheduler_unhealthy'
 
 const counters = new Map<AuditAlertKind, number>()
 
@@ -52,6 +53,7 @@ export interface AuditHealth {
     queueBacklog: { ok: boolean; stuckInProgress: number; failedLast24h: number }
     deliveryFailures: { ok: boolean; failedLast24h: number }
     auditWrites: { ok: boolean; lastAuditAt: string | null }
+    emailScheduler: { ok: boolean; failedRuns24h: number; unfinishedRuns24h: number; stuckDispatches24h: number }
   }
   processCounters: Record<string, number>
 }
@@ -78,6 +80,14 @@ export async function getAuditHealth(): Promise<AuditHealth> {
     prisma.auditLog.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
   ])
 
+  // 3. Email crons: crashed runs, and runs or sends that never finished.
+  const unfinished = { gte: day, lt: stuckBefore }
+  const [failedRuns24h, unfinishedRuns24h, stuckDispatches24h] = await Promise.all([
+    prisma.scheduledEmailRun.count({ where: { status: 'FAILED', startedAt: { gte: day } } }),
+    prisma.scheduledEmailRun.count({ where: { status: 'RUNNING', startedAt: unfinished } }),
+    prisma.scheduledEmailDispatch.count({ where: { status: 'PROCESSING', updatedAt: unfinished } }),
+  ])
+
   const maxQueueFailures = threshold('AUDIT_HEALTH_MAX_QUEUE_FAILURES_24H', 10)
   const maxDeliveryFailures = threshold('AUDIT_HEALTH_MAX_DELIVERY_FAILURES_24H', 50)
   const maxSilenceHours = threshold('AUDIT_HEALTH_MAX_SILENCE_HOURS', 24)
@@ -95,8 +105,15 @@ export async function getAuditHealth(): Promise<AuditHealth> {
       ok: !!lastAudit && now - lastAudit.createdAt.getTime() <= maxSilenceHours * 60 * 60 * 1000,
       lastAuditAt: lastAudit?.createdAt.toISOString() ?? null,
     },
+    emailScheduler: {
+      ok: failedRuns24h === 0 && unfinishedRuns24h === 0 && stuckDispatches24h === 0,
+      failedRuns24h,
+      unfinishedRuns24h,
+      stuckDispatches24h,
+    },
   }
 
+  if (!checks.emailScheduler.ok) reportAuditAlert('scheduler_unhealthy', { failedRuns24h, unfinishedRuns24h, stuckDispatches24h })
   if (!checks.appendOnlyTriggers.ok) reportAuditAlert('integrity_check_failed', { missingOrDisabled })
   if (!checks.queueBacklog.ok) reportAuditAlert('queue_backlog', { stuckInProgress, failedLast24h })
   if (!checks.deliveryFailures.ok) reportAuditAlert('delivery_failed', { failedLast24h: deliveryFailed })

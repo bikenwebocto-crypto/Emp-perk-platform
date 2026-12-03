@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import {
   Dialog,
@@ -122,7 +123,7 @@ export function CategoryFormDialog({ category, onClose }: CategoryFormDialogProp
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
-            <label htmlFor="category-name" className="text-sm font-medium">Name</label>
+            <label htmlFor="category-name" className="text-sm font-medium">Name<RequiredMark /></label>
             <Input
               id="category-name"
               value={name}

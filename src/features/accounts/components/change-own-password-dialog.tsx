@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Eye, EyeOff } from 'lucide-react'
@@ -17,7 +18,7 @@ function PasswordField(props: { id: string; label: string; value: string; onChan
   const [show, setShow] = useState(false)
   return (
     <div className="space-y-1.5">
-      <label htmlFor={props.id} className="text-sm font-medium">{props.label}</label>
+      <label htmlFor={props.id} className="text-sm font-medium">{props.label}<RequiredMark /></label>
       <div className="relative">
         <Input
           id={props.id}

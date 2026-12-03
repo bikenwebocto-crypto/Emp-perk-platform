@@ -1,5 +1,6 @@
 'use client'
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -144,7 +145,7 @@ export default function MerchantIssuesPage() {
           <CardContent>
             <form onSubmit={handleCreate} className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Title *</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Title<RequiredMark /></label>
                 <Input
                   value={form.title}
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
@@ -153,7 +154,7 @@ export default function MerchantIssuesPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">Description *</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Description<RequiredMark /></label>
                 <textarea
                   rows={4}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

@@ -1,5 +1,6 @@
 "use client";
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -713,7 +714,7 @@ export default function MerchantBannersPage() {
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                    Step 1 · Where should your banner appear? *
+                    Step 1 · Where should your banner appear?<RequiredMark />
                   </label>
 
                   <select
@@ -754,7 +755,7 @@ export default function MerchantBannersPage() {
 
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                        Step 2 · Choose a slot *
+                        Step 2 · Choose a slot<RequiredMark />
                       </label>
                       <p className="mb-2 text-xs text-muted-foreground">
                         Slots are banner places in this position. Greyed-out
@@ -860,7 +861,7 @@ export default function MerchantBannersPage() {
                         <div>
                           <div className="mb-2 flex items-center justify-between">
                             <label className="text-xs font-medium text-muted-foreground">
-                              Step 3 · Click a start date, then an end date * (
+                              Step 3 · Click a start date, then an end date<RequiredMark /> (
                               {new Date(
                                 calendarMonth.year,
                                 calendarMonth.month,
@@ -1032,7 +1033,8 @@ export default function MerchantBannersPage() {
                     }
                     onDeferredFile={(file) => setPendingBannerFile(file)}
                     uploadMode="deferred"
-                    label="Step 4 · Upload your banner image *"
+                    label="Step 4 · Upload your banner image"
+                    required
                     helperText="Use a wide image (1200×400 px works best). PNG, JPG or WEBP, up to 5 MB. Keep text short and readable on mobile."
                   />
                 </div>
@@ -1068,7 +1070,7 @@ export default function MerchantBannersPage() {
 
                 <div className="border-t pt-5">
                   <label className="mb-2 block text-sm font-semibold">
-                    Step 5 · What happens when someone taps your banner? *
+                    Step 5 · What happens when someone taps your banner?<RequiredMark />
                   </label>
 
                   <p className="mb-3 text-xs text-muted-foreground">
@@ -1153,7 +1155,7 @@ export default function MerchantBannersPage() {
                 {redirectType === "EXTERNAL" && (
                   <div>
                     <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                      Website address *
+                      Website address<RequiredMark />
                     </label>
 
                     <Input
@@ -1182,7 +1184,7 @@ export default function MerchantBannersPage() {
                 {redirectType === "OFFER" && (
                   <div className="space-y-3">
                     <label className="block text-xs font-medium text-muted-foreground">
-                      Which offer should the banner open? *
+                      Which offer should the banner open?<RequiredMark />
                     </label>
 
                     {/* Selected-offer card */}

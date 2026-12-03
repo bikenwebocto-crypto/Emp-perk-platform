@@ -99,7 +99,7 @@ export function m05SubmitEvergreenReminder(d: Base) {
     hi(d.firstName) +
       p(`Your account is set up, but ${e(d.businessName)} is not visible in the Perks &amp; More app yet.`) +
       p('To go live, submit your evergreen offer. This is the always-on offer employees see on your listing. It has no end date. We review it within 2 business days.') +
-      button('Submit your evergreen offer', url('/merchant/offers/new?type=evergreen')),
+      button('Submit your evergreen offer', url('/merchant/offers/create')),
   )
 }
 
@@ -202,7 +202,7 @@ export function m13OfferRemoved(d: Base & { offerId: string; offerTitle: string;
       p(`The reason: ${e(d.reason)}`) +
       (d.wasEvergreen
         ? p(`Because this was your evergreen offer, ${e(d.businessName)} is hidden from the app for now. Submit a new evergreen offer and your listing returns once we approve it.`) +
-          button('Submit a new offer', url('/merchant/offers/new?type=evergreen'))
+          button('Submit a new offer', url('/merchant/offers/create'))
         : p('Your evergreen offer and listing are not affected.') +
           button('View your offers', url(`/merchant/offers/${d.offerId}`))),
   )
@@ -216,7 +216,7 @@ export function m14StillHidden(d: Base & { hiddenSince: Date }) {
     hi(d.firstName) +
       p(`${e(d.businessName)} has been hidden from the Perks &amp; More app since ${e(cyprusDate(d.hiddenSince))} because there is no live evergreen offer.`) +
       p('Submit a new evergreen offer and we will review it within 2 business days.') +
-      button('Submit your evergreen offer', url('/merchant/offers/new?type=evergreen')),
+      button('Submit your evergreen offer', url('/merchant/offers/create')),
   )
 }
 
@@ -254,7 +254,7 @@ export function m17ListingPaused(d: Base & { date: Date; reason: string }) {
       p(`We have paused your listing for ${e(d.businessName)} on ${e(cyprusDate(d.date))}. Employees cannot see your business or offers in the app while it is paused.`) +
       p(`The reason: ${e(d.reason)}`) +
       p('You can still sign in to your dashboard. If you have questions or want to resolve this, reply to this email or write to hello@perksandmore.com.') +
-      button('Open your dashboard', url('/merchant/overview')),
+      button('Open your dashboard', url('/merchant')),
   )
 }
 
@@ -265,7 +265,7 @@ export function m18ListingLiveAgain(d: Base & { date: Date }) {
     `${d.businessName} is back in the app.`,
     hi(d.firstName) +
       p(`We have resumed your listing. ${e(d.businessName)} and your offers are visible in the Perks &amp; More app again from ${e(cyprusDate(d.date))}.`) +
-      button('View your listing', url('/merchant/overview')),
+      button('View your listing', url('/merchant')),
   )
 }
 
@@ -315,7 +315,7 @@ export function m22RemovedFromApp(d: Base & { date: Date; readOnlyEndDate: Date 
       p(`You can still sign in and view your dashboard in read-only mode until ${e(cyprusDate(d.readOnlyEndDate))}. After that your account data is deleted. Financial records are kept for 7 years as the law requires.`) +
       p('If you would like to come back later, write to hello@perksandmore.com. You will need to submit a new evergreen offer for approval.') +
       p('Thank you for being part of Perks &amp; More.') +
-      button('View your dashboard', url('/merchant/overview'), 'This link stops working when read-only access ends after 30 days.'),
+      button('View your dashboard', url('/merchant'), 'This link stops working when read-only access ends after 30 days.'),
   )
 }
 

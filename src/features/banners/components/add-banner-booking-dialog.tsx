@@ -1,5 +1,6 @@
 "use client";
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -199,7 +200,7 @@ export function AddBannerBookingDialog({ open, onOpenChange, banners }: Props) {
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  Position *
+                  Position<RequiredMark />
                 </label>
                 <select
                   className={selectCls}
@@ -229,7 +230,7 @@ export function AddBannerBookingDialog({ open, onOpenChange, banners }: Props) {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Merchant *
+                Merchant<RequiredMark />
               </label>
               <Input
                 placeholder="Search active merchants…"
@@ -257,7 +258,7 @@ export function AddBannerBookingDialog({ open, onOpenChange, banners }: Props) {
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  Start Date *
+                  Start Date<RequiredMark />
                 </label>
                 <Input
                   type="date"
@@ -269,7 +270,7 @@ export function AddBannerBookingDialog({ open, onOpenChange, banners }: Props) {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  End Date *
+                  End Date<RequiredMark />
                 </label>
                 <Input
                   type="date"
@@ -292,7 +293,8 @@ export function AddBannerBookingDialog({ open, onOpenChange, banners }: Props) {
               onChange={(url) => setForm((f) => ({ ...f, imageUrl: url }))}
               uploadMode="deferred"
               onDeferredFile={(file) => setPendingFile(file)}
-              label="Banner Image *"
+              label="Banner Image"
+              required
             />
 
             <div>

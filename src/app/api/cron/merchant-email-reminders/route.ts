@@ -29,6 +29,7 @@ export async function POST(request: NextRequest) {
   const { result } = outcome
   const skipped = result.skippedCount ?? 0
   const summary = {
+    success: outcome.status !== 'FAILED' && result.failed === 0,
     runId: outcome.runId,
     startedAt: outcome.startedAt.toISOString(),
     finishedAt: new Date().toISOString(),
@@ -38,5 +39,6 @@ export async function POST(request: NextRequest) {
     failed: result.failed,
   }
   console.log('[CRON merchant-email-reminders] run end', summary)
-  return NextResponse.json(summary)
+  // A non-2xx status is what makes the Lambda and the worker raise an alert.
+  return NextResponse.json(summary, { status: outcome.status === 'FAILED' ? 500 : 200 })
 }

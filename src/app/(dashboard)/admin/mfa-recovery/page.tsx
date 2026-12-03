@@ -1,5 +1,6 @@
 'use client'
 
+import { FieldLabel } from '@/components/ui/info-tip'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
@@ -475,7 +476,9 @@ function DrawerBody({ id }: { id: string }) {
           </div>
         ) : pending === 'reject' ? (
           <div className="space-y-2">
+            <FieldLabel htmlFor="mfa-reject-reason" required>Rejection reason</FieldLabel>
             <Textarea
+              id="mfa-reject-reason"
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="Reason for rejection (sent to the user)"

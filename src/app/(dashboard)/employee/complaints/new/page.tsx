@@ -1,5 +1,6 @@
 "use client";
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -293,7 +294,7 @@ export default function NewComplaintPage() {
             {isOfferMode && (
               <div className="relative">
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  Offer *
+                  Offer<RequiredMark />
                 </label>
 
                 {offerId ? (
@@ -375,7 +376,7 @@ export default function NewComplaintPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                    Complaint Type *
+                    Complaint Type<RequiredMark />
                   </label>
                   <select
                     className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -411,7 +412,7 @@ export default function NewComplaintPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                    Category *
+                    Category<RequiredMark />
                   </label>
                   <select
                     ref={categoryRef}
@@ -459,7 +460,7 @@ export default function NewComplaintPage() {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Description *
+                Description<RequiredMark />
               </label>
               <textarea
                 ref={descriptionRef}

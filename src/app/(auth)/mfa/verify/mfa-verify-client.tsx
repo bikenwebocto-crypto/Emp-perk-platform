@@ -1,5 +1,6 @@
 'use client';
 
+import { RequiredMark } from '@/components/ui/info-tip'
 import { useEffect, useRef, useState, useTransition, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useRouter } from 'next/navigation';
@@ -94,7 +95,7 @@ export function MfaVerifyClient() {
         ) : (
           <form onSubmit={handleVerify} className="mt-6 space-y-4">
             <label className="block text-sm font-medium text-slate-700">
-              6-digit code
+              6-digit code<RequiredMark />
               <input
                 value={code}
                 onChange={(event) => setCode(event.target.value.trim())}
