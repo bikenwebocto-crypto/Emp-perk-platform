@@ -97,7 +97,29 @@ function htmlToPlainText(html: string): string {
     .trim()
 }
 
+/** Sends an email and, if delivery fails, alerts the team and related admins. */
 async function sendEmail(input: SendEmailOptions): Promise<SendEmailResult> {
+  const result = await deliver(input);
+  // Skipped messages were held back on purpose, so they are not failures.
+  if (!result.success && !result.skipped) {
+    try {
+      const { alertEmailFailure } = await import('./failure-alert');
+      await alertEmailFailure(
+        {
+          to: Array.isArray(input.to) ? input.to : [input.to],
+          subject: input.subject,
+          reason: result.error ?? 'Unknown error',
+        },
+        deliver
+      );
+    } catch (error) {
+      console.error('[EMAIL_PROVIDER] Failure alert could not be raised', error);
+    }
+  }
+  return result;
+}
+
+async function deliver(input: SendEmailOptions): Promise<SendEmailResult> {
   // Single choke point for outbound mail: staging recipient allowlist.
   const to = filterAllowedRecipients(input.to) ?? [];
   if (to.length === 0) {
