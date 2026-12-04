@@ -48,7 +48,7 @@ interface SidebarProps {
 const navConfig: Record<string, NavItem[]> = {
   admin: [
     { label: 'Overview', href: '/admin', icon: LayoutDashboard, exact: true },
-    { label: 'Action Queue', href: '/admin/action-queue', icon: Zap },
+    { label: 'Action Center', href: '/admin/action-queue', icon: Zap },
     { label: 'Recycle Bin', href: '/admin/offers/deleted', icon: Trash2 },
     { label: 'Analytics', href: '/admin/analytics', icon: BarChart3 },
     { label: 'Merchants', href: '/admin/merchants', icon: Store },
