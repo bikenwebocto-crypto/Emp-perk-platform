@@ -230,6 +230,8 @@ export async function POST(request: NextRequest) {
           referenceId: merchantId,
           referenceType: "merchant",
           status: "PENDING",
+          // Held profile / branch changes are only applied by reviewing them.
+          type: { not: "PROFILE_EDIT_REQUEST" },
         },
         data: { status: "COMPLETED", completedAt: new Date() },
       });

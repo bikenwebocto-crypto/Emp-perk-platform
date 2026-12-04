@@ -48,6 +48,8 @@ export function offerToFormData(offer: any) {
     startDate: toDateTimeLocal(offer.startDate),
     endDate: toDateTimeLocal(offer.endDate),
     isFlash: !!offer.isFlash,
+    // Without this, Duplicate / Replace of an Evergreen preselects Flash.
+    isForever: !offer.isFlash && (!!offer.isForever || (offer.status === 'LIVE' && offer.endDate === null)),
     daysOfWeek: Array.isArray(offer.redemption?.daysOfWeek) ? offer.redemption.daysOfWeek.join(',') : '0,1,2,3,4,5,6',
     redemptionCode: redemptionConfig.code ? String(redemptionConfig.code) : '',
     redemptionInstructions: redemptionConfig.instructions ? String(redemptionConfig.instructions) : '',

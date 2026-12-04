@@ -187,9 +187,9 @@ const hasFilter =
                 <span className="font-medium">
                   {uncovered.length} active branch{uncovered.length === 1 ? ' is' : 'es are'} not covered
                 </span>{' '}
-                by your live Evergreen offer &quot;{liveEvergreen.title}&quot; and {uncovered.length === 1 ? 'is' : 'are'} hidden from the employee app: {uncovered.map((b) => b.name).join(', ')}. Replace your Evergreen offer to cover {uncovered.length === 1 ? 'it' : 'them'} (needs admin approval).
+                by your live Evergreen offer &quot;{liveEvergreen.title}&quot; and {uncovered.length === 1 ? 'is' : 'are'} hidden from the employee app: {uncovered.map((b) => b.name).join(', ')}. Open a branch to add it to a live Evergreen offer, or create a new one (needs admin approval).
               </p>
-              <Link href="/merchant/offers"><Button size="sm" variant="outline">Go to offers</Button></Link>
+              <Link href="/merchant/offers/create"><Button size="sm" variant="outline">Create Evergreen offer</Button></Link>
             </div>
           )
         }

@@ -5,7 +5,9 @@ import { getCurrentUser } from '@/lib/supabase/server'
 import { getMerchantFromSession } from '@/lib/merchant-session'
 import {
   validateBranchInput,
-  isSignificantLocationChange,
+  changedAddressFields,
+  BRANCH_ADDRESS_FIELDS,
+  SIGNIFICANT_LOCATION_FIELDS,
   hasDuplicateAddress,
   isPhysicalBranch,
   PHYSICAL_BRANCH_TYPES,
@@ -205,11 +207,11 @@ export async function PATCH(
       }
     }
 
-    const locationCheck = isSignificantLocationChange(existing, updateData)
-    let requiresApproval = false
-    if (locationCheck.changed && existing.status === 'ACTIVE' && isPhysicalBranch(existing.branchType)) {
-      requiresApproval = true
-    }
+    const addressChanges = changedAddressFields(existing, updateData)
+    const requiresApproval =
+      existing.status === 'ACTIVE' &&
+      isPhysicalBranch(existing.branchType) &&
+      addressChanges.some((f) => (SIGNIFICANT_LOCATION_FIELDS as readonly string[]).includes(f))
 
     const before: Record<string, unknown> = {}
     const after: Record<string, unknown> = {}
@@ -269,6 +271,11 @@ export async function PATCH(
       dataForPrisma.longitude = new Prisma.Decimal(dataForPrisma.longitude)
     }
 
+    // A location change goes live only when an admin approves it.
+    if (requiresApproval) {
+      for (const key of BRANCH_ADDRESS_FIELDS) delete dataForPrisma[key]
+    }
+
     // The branch change, its audit rows, the approval request, the merchant
     // auto-pause and the Evergreen link are saved together or not at all.
     const { updated, link } = await prisma.$transaction(async (tx) => {
@@ -315,26 +322,54 @@ export async function PATCH(
       }
 
       if (requiresApproval) {
-        await tx.actionQueueItem.create({
-          data: {
-            type: 'PROFILE_EDIT_REQUEST',
-            title: `Branch location update: ${existing.name}`,
-            description: `Merchant ${merchant.businessName} updated branch location fields: ${locationCheck.fields.join(', ')}. Review and approve.`,
-            referenceId: merchant.id,
-            referenceType: 'merchant',
-            merchantId: merchant.id,
-            status: 'PENDING',
-            priority: 2,
-            metadata: {
-              queueType: 'PROFILE_EDIT_REQUEST',
-              branchId: id,
-              branchName: existing.name,
-              changedFields: locationCheck.fields,
-              before,
-              after,
-            } as any,
-          },
+        // One open request per branch: a later edit is merged into it.
+        const openItems = await tx.actionQueueItem.findMany({
+          where: { merchantId: merchant.id, type: 'PROFILE_EDIT_REQUEST', status: 'PENDING' },
+          orderBy: { createdAt: 'desc' },
         })
+        const open = openItems.find((item) => {
+          const meta = item.metadata as Record<string, any> | null
+          return meta?.branchId === id && meta?.requestedFields
+        })
+        const prev = (open?.metadata as Record<string, any> | null) ?? {}
+        const requestedFields: Record<string, unknown> = { ...(prev.requestedFields ?? {}) }
+        const originalValues: Record<string, unknown> = { ...(prev.originalValues ?? {}) }
+        for (const key of BRANCH_ADDRESS_FIELDS) {
+          if (updateData[key] === undefined) continue
+          delete requestedFields[key]
+          if (!addressChanges.includes(key)) continue
+          requestedFields[key] = updateData[key]
+          const current = (existing as any)[key]
+          originalValues[key] = current instanceof Prisma.Decimal ? current.toString() : current
+        }
+        const changedFields = Object.keys(requestedFields)
+        const data = {
+          description: `Merchant ${merchant.businessName} requested a branch location change: ${changedFields.join(', ')}. Review and approve.`,
+          metadata: {
+            queueType: 'PROFILE_EDIT_REQUEST',
+            branchId: id,
+            branchName: existing.name,
+            changedFields,
+            requestedFields,
+            originalValues,
+          } as any,
+        }
+        if (open) {
+          await tx.actionQueueItem.update({ where: { id: open.id }, data })
+        } else {
+          await tx.actionQueueItem.create({
+            data: {
+              ...data,
+              type: 'PROFILE_EDIT_REQUEST',
+              title: `Branch location update: ${existing.name}`.slice(0, 255),
+              referenceId: merchant.id,
+              referenceType: 'merchant',
+              merchantId: merchant.id,
+              status: 'PENDING',
+              priority: 2,
+            },
+          })
+        }
       }
 
       if (updateData.status === 'INACTIVE' || updateData.status === 'CLOSED') {

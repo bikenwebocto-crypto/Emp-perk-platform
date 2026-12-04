@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
+import { LinkEvergreen } from '@/components/merchant/branches/LinkEvergreen'
 import { showToast } from '@/hooks/use-toast'
 import {
   useMerchantBranch,
@@ -261,7 +262,8 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
             </>
           ) : branch.evergreenCoverage === 'NOT_COVERED' ? (
             <>
-              <span className="font-medium">Not covered</span> by your live Evergreen offer &quot;{branch.liveEvergreen?.title}&quot;, so this branch is hidden from the employee app. Replace your Evergreen offer to include it (needs admin approval).
+              <span className="font-medium">Not covered</span> by your live Evergreen offer &quot;{branch.liveEvergreen?.title}&quot;, so this branch is hidden from the employee app. Add it to a live Evergreen offer, or create a new one for it (needs admin approval).
+              {isActive && isPhysicalBranch(branch.branchType) && <LinkEvergreen branchId={id} />}
             </>
           ) : (
             <>

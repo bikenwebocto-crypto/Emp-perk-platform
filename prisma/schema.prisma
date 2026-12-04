@@ -1437,6 +1437,7 @@ enum ActionQueueType {
   CSV_IMPORT
   BRANCH_EDIT_REQUEST
   ASSET_REVIEW
+  MERCHANT_DEACTIVATION
 }
 
 enum CSVUploadStatus {

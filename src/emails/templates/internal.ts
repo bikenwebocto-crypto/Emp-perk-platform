@@ -154,6 +154,8 @@ export function i08MerchantLeaving(d: {
   /** Who logged the request: a team member, or the merchant when they asked in the app. */
   loggedBy: string
   removalDate: Date
+  /** Action Queue item to review, when the merchant asked in the app. */
+  itemId?: string | null
 }) {
   return build(
     `Merchant leaving: ${d.businessName}, removal on ${date(d.removalDate)}`,
@@ -163,7 +165,7 @@ export function i08MerchantLeaving(d: {
         'within 3 working days of the request. A reminder is sent on that day if it has not been confirmed.',
     ),
     'Open removal',
-    ADMIN_PATHS.merchant(d.merchantId),
+    d.itemId ? ADMIN_PATHS.queueItem(d.itemId) : ADMIN_PATHS.merchant(d.merchantId),
   )
 }
 

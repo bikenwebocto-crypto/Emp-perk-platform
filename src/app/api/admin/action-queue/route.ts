@@ -185,6 +185,7 @@ export async function GET(request: NextRequest) {
     const tabCounts: Record<TabFilter, number> = {
       ALL: allCount,
       OFFER_APPROVAL: 0,
+      MERCHANT_DEACTIVATION: 0,
       COMPANY_ACTIVATION: 0,
       // ISSUES: 0,
       // ALERTS: 0,

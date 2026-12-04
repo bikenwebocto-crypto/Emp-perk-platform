@@ -21,3 +21,4 @@ export type ReviewComponentKey =
   | 'RenewalAlertReview'
   | 'MissingPerkReview'
   | 'SetupLinkReview'
+  | 'MerchantDeactivationReview'

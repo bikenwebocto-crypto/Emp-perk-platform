@@ -7,6 +7,7 @@ import { ProfileReview, profileEditableFields } from './ProfileReview'
 import { RenewalAlertReview, renewalAlertEditableFields } from './RenewalAlertReview'
 import { MissingPerkReview, missingPerkEditableFields } from './MissingPerkReview'
 import { SetupLinkReview, setupLinkEditableFields } from './SetupLinkReview'
+import { MerchantDeactivationReview } from './MerchantDeactivationReview'
 import type { EditableField, ReviewComponentKey } from './types'
 
 export const REVIEW_COMPONENT_MAP: Record<ReviewComponentKey, React.ComponentType<any>> = {
@@ -19,6 +20,7 @@ export const REVIEW_COMPONENT_MAP: Record<ReviewComponentKey, React.ComponentTyp
   RenewalAlertReview,
   MissingPerkReview,
   SetupLinkReview,
+  MerchantDeactivationReview,
 }
 
 export const EDITABLE_FIELDS_MAP: Record<ReviewComponentKey, EditableField[]> = {
@@ -31,6 +33,7 @@ export const EDITABLE_FIELDS_MAP: Record<ReviewComponentKey, EditableField[]> = 
   RenewalAlertReview: renewalAlertEditableFields,
   MissingPerkReview: missingPerkEditableFields,
   SetupLinkReview: setupLinkEditableFields,
+  MerchantDeactivationReview: [],
 }
 
 export * from './types'

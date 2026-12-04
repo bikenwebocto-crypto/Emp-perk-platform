@@ -65,6 +65,7 @@ function resolveReviewComponentKey(queueItem: any): ReviewComponentKey {
   if (queueItem?.type === 'NEW_MERCHANT_APPLICATION') return 'MerchantApplicationReview'
   if (queueItem?.type === 'COMPANY_ACTIVATION') return 'CompanyActivationReview'
   if (queueItem?.type === 'ISSUE_REVIEW') return 'IssueReview'
+  if (queueItem?.type === 'MERCHANT_DEACTIVATION') return 'MerchantDeactivationReview'
 
   return 'MerchantApplicationReview'
 }

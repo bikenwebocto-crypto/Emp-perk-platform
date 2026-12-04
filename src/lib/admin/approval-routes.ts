@@ -43,6 +43,7 @@ export function getApprovalHref(item: PendingApproval): string {
     case 'CSV_IMPORT':
     case 'BRANCH_EDIT_REQUEST':
     case 'ASSET_REVIEW':
+    case 'MERCHANT_DEACTIVATION':
       return `/admin/action-queue/${encodeURIComponent(item.id)}`
     default:
       return fallbackHref(item)

@@ -245,6 +245,31 @@ export function isSignificantLocationChange(before: any, after: any): {
   return { changed: fields.length > 0, fields }
 }
 
+/** Address fields held back together while a location change awaits approval. */
+export const BRANCH_ADDRESS_FIELDS = [
+  'addressLine1',
+  'addressLine2',
+  'city',
+  'state',
+  'postalCode',
+  'country',
+  'latitude',
+  'longitude',
+] as const
+
+/** Address fields the update actually changes. Fields it does not send are untouched. */
+export function changedAddressFields(before: any, update: any) {
+  const blank = (v: unknown) => v === null || v === undefined || v === ''
+  return BRANCH_ADDRESS_FIELDS.filter((key) => {
+    if (update?.[key] === undefined) return false
+    const a = before?.[key]
+    const b = update[key]
+    if (blank(a) || blank(b)) return blank(a) !== blank(b)
+    if (key === 'latitude' || key === 'longitude') return Math.abs(Number(a) - Number(b)) > 0.000001
+    return String(a).trim() !== String(b).trim()
+  })
+}
+
 export function buildAddressString(parts: {
   addressLine1?: string | null
   addressLine2?: string | null

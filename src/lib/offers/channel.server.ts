@@ -229,26 +229,21 @@ export async function replaceOverlappingEvergreenBranches(
     endDate: Date | string | null;
     redemption?: { redemptionType?: string | null; configuration?: unknown } | null;
   },
-  /** The offer the merchant chose to replace. An Online-only one has no branches to hand over, so it is retired outright. */
-  replacementTargetId?: string | null,
 ): Promise<{ id: string; title: string }[]> {
   if (!isEvergreenOffer(incoming)) return [];
   const incomingSelection = branchSelectionFromConfig(
     incoming.redemption?.redemptionType,
     incoming.redemption?.configuration,
   );
-  const incomingUsesBranches = channelUsesBranches(incomingSelection.channel);
-  if (!incomingUsesBranches && !replacementTargetId) return [];
+  if (!channelUsesBranches(incomingSelection.channel)) return [];
   const activeBranches = await tx.merchantBranch.findMany({
     where: activeInStoreBranchWhere(merchantId),
     select: { id: true },
   });
-  // Online-only offers take over no in-store branches.
   const incomingIds = new Set(
-    !incomingUsesBranches
-      ? []
-      : incomingSelection.allBranches ? activeBranches.map((branch) => branch.id) : incomingSelection.branchIds,
+    incomingSelection.allBranches ? activeBranches.map((branch) => branch.id) : incomingSelection.branchIds,
   );
+  if (incomingIds.size === 0) return [];
 
   const live = await tx.merchantOffer.findMany({
     where: { merchantId, deletedAt: null, status: 'LIVE', id: { not: incoming.id }, AND: [notEndedBy(new Date())] },
@@ -261,11 +256,6 @@ export async function replaceOverlappingEvergreenBranches(
   for (const offer of live) {
     if (!isEvergreenOffer(offer)) continue;
     const selection = branchSelectionFromConfig(offer.redemption?.redemptionType, offer.redemption?.configuration);
-    if (offer.id === replacementTargetId && !channelUsesBranches(selection.channel)) {
-      changed.push({ id: offer.id, title: offer.title });
-      await tx.merchantOffer.update({ where: { id: offer.id }, data: { status: 'REPLACED' } });
-      continue;
-    }
     if (!offer.redemption || !channelUsesBranches(selection.channel)) continue;
     const currentIds = new Set(selection.allBranches ? activeBranches.map((branch) => branch.id) : selection.branchIds);
     const remaining = [...currentIds].filter((id) => !incomingIds.has(id));
@@ -285,6 +275,24 @@ export async function replaceOverlappingEvergreenBranches(
     }
   }
   return changed;
+}
+
+/** Live Evergreens with an in-store scope, i.e. those a branch can be added to. */
+export async function getLinkableEvergreens(merchantId: string) {
+  const now = new Date();
+  const live = await prisma.merchantOffer.findMany({
+    where: { merchantId, deletedAt: null, status: "LIVE", isFlash: false, startDate: { lte: now }, AND: [notEndedBy(now)] },
+    select: {
+      id: true, title: true, isForever: true, isFlash: true, startDate: true, endDate: true,
+      redemption: { select: { id: true, redemptionType: true, configuration: true } },
+    },
+  });
+  return live.filter(
+    (o) =>
+      isEvergreenOffer(o) &&
+      o.redemption &&
+      channelUsesBranches(branchSelectionFromConfig(o.redemption.redemptionType, o.redemption.configuration).channel),
+  );
 }
 
 export type EvergreenBranchLinkChoice = "LINK" | "LATER";

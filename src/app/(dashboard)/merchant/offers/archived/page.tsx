@@ -11,7 +11,7 @@ import { PageHeader } from '@/components/shared/page-header'
 import { Search, ExternalLink, History, Info } from 'lucide-react'
 
 const ARCHIVED_INFO =
-  'An offer is archived when you revoke a live offer, or when an approved replacement goes live and takes its place. Expired and replaced evergreen offers are listed under the History tab instead.'
+  'An offer is archived when you revoke a live offer, or when an approved replacement goes live and takes its place. Expired offers are listed under the History tab instead.'
 
 interface ArchivedRow {
   id: string

@@ -414,7 +414,8 @@ const withMerchant = <T extends Record<string, unknown>>(payload: T) =>
     getQuantity: initialData?.getQuantity ?? "",
     freeItem: initialData?.freeItem ?? "",
     maxFreeItems: initialData?.maxFreeItems ?? "",
-    startDate: initialData?.startDate ?? "",
+    // A duplicated Evergreen has no start date, and its date field is read-only.
+    startDate: initialData?.startDate || (initialData?.isForever ? dateToLocalInput(new Date()) : ""),
     endDate: initialData?.endDate ?? "",
     daysOfWeek: initialData?.daysOfWeek ?? "0,1,2,3,4,5,6",
     redemptionCode: initialData?.redemptionCode ?? "",
@@ -1267,8 +1268,19 @@ const withMerchant = <T extends Record<string, unknown>>(payload: T) =>
             </p>
             <p className="mt-1 text-muted-foreground">
               Your current live offer will remain visible to employees until the
-              replacement is approved.
+              replacement is approved. It is then archived.
             </p>
+            {form.isForever && (
+              <p className="mt-1 font-medium text-amber-700">
+                {!usesBranches
+                  ? "An Online-only offer covers no in-store branch. "
+                  : !form.allBranches && branchOptions.some((b) => !form.branchIds.includes(b.id))
+                    ? `Not included: ${branchOptions.filter((b) => !form.branchIds.includes(b.id)).map((b) => b.name).join(", ")}. `
+                    : ""}
+                {(!usesBranches || !form.allBranches) &&
+                  "Branches without another live Evergreen offer will be hidden from the app."}
+              </p>
+            )}
           </CardContent>
         </Card>
       )}

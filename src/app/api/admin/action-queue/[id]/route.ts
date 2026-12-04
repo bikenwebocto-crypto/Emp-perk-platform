@@ -3,6 +3,8 @@ import { isOtherCategoryName, selectableCategoryWhere } from '@/lib/categories';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { createAuditLog } from "@/services/audit-log.service";
+import { DeactivationReviewError, reviewMerchantDeactivation } from "@/services/merchant-deactivation.service";
+import { BRANCH_ADDRESS_FIELDS } from "@/lib/branch-helpers";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { getEntityKindFromReferenceType } from "@/lib/action-queue-types";
 import { ensureOfferQRCode } from "@/lib/offer-qr";
@@ -101,6 +103,7 @@ type EntityKind =
   | "MERCHANT"
   | "MERCHANT_OFFER"
   | "COMPANY"
+  | "MERCHANT_DEACTIVATION"
   | "ISSUE"
   | "RENEWAL_ALERT"
   | "UNKNOWN";
@@ -279,6 +282,17 @@ async function loadEntity(queueItem: {
 
 
 
+  if (kind === "MERCHANT_DEACTIVATION") {
+    return prisma.merchantDeactivationRequest.findUnique({
+      where: { id: queueItem.referenceId },
+      include: {
+        merchant: {
+          select: { id: true, businessName: true, status: true, contactName: true, contactPhone: true, city: true },
+        },
+      },
+    });
+  }
+
   if (kind === "COMPANY") {
     return prisma.company.findUnique({
       where: { id: queueItem.referenceId },
@@ -431,6 +445,31 @@ export async function POST(
     const now = new Date();
     const emailWarnings: string[] = [];
 
+    // Deactivations are reviewed by the shared service, which also closes this item.
+    if (queueItem.type === "MERCHANT_DEACTIVATION") {
+      if (action !== "APPROVE" && action !== "REJECT") {
+        return badRequest("Deactivation requests can only be approved or rejected");
+      }
+      const note = typeof rejectionReason === "string" ? rejectionReason.trim().slice(0, 2000) : "";
+      if (action === "REJECT" && !note) return badRequest("Rejection reason is required");
+      try {
+        const result = await reviewMerchantDeactivation(
+          user,
+          queueItem.referenceId,
+          action === "APPROVE" ? "APPROVED" : "REJECTED",
+          action === "REJECT" ? note : null,
+        );
+        return NextResponse.json({
+          success: true,
+          message: action === "APPROVE" ? "Item approved" : "Item rejected",
+          emailWarnings: result.emailWarnings,
+        });
+      } catch (error) {
+        if (error instanceof DeactivationReviewError) return badRequest(error.message);
+        throw error;
+      }
+    }
+
     if (action === "APPROVE") {
       console.log("[ACTION-QUEUE POST] Action: APPROVE");
       try {
@@ -567,13 +606,9 @@ async function validateMerchantOfferApproval(
   const hasLiveForeverOffer = otherLiveOffers.some(isForeverOffer);
   const remainingHasForever = remainingLiveOffers.some(isForeverOffer);
 
-  if (isUpcomingForeverOffer) {
-    if (remainingHasForever) {
-      throw new OfferApprovalValidationError(
-        "A live Forever offer already exists for this merchant. Only the current live Forever offer can be replaced.",
-      );
-    }
-  } else if (!remainingHasForever) {
+  // Evergreens are branch-scoped: other live ones never block a new one. Any
+  // branch overlap is handed over by replaceOverlappingEvergreenBranches.
+  if (!isUpcomingForeverOffer && !remainingHasForever) {
     throw new OfferApprovalValidationError(
       hasLiveForeverOffer
         ? "A live Forever offer can only be replaced by another Forever offer."
@@ -618,7 +653,14 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
   const previousStatus = queueItem.status;
 
   try {
-    switch (queueItem.type) {
+    // A replacement submitted from a draft is queued as FIRST_OFFER_APPROVAL
+    // with currentOfferId; it must still retire the offer it replaces.
+    const approvalType =
+      queueItem.type === "FIRST_OFFER_APPROVAL" && meta.currentOfferId
+        ? "OFFER_REPLACEMENT"
+        : queueItem.type;
+
+    switch (approvalType) {
       /**
        * Merchant application approval
        */
@@ -899,37 +941,15 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
             },
           );
 
-          if (isEvergreenOffer(newOffer)) {
-            await replaceOverlappingEvergreenBranches(tx, newOffer.merchantId, newOffer);
+          // The replaced offer is always archived, whichever branches the new one
+          // covers. Done first, so the hand-over below skips it and its branch
+          // list stays as it was.
+          if (oldOfferId) {
+            await tx.merchantOffer.update({ where: { id: oldOfferId }, data: { status: "ARCHIVED" } });
           }
 
-          if (oldOfferId) {
-            const previousOffer = await tx.merchantOffer.findFirst({
-              where: { id: oldOfferId, deletedAt: null },
-              select: {
-                id: true,
-                isForever: true,
-                startDate: true,
-                endDate: true,
-              },
-            });
-
-            const nextOldStatus =
-              previousOffer && isForeverOffer(previousOffer)
-                ? "REPLACED"
-                : "ARCHIVED";
-
-            // Branch-scoped Evergreens were already reduced above. Marking the
-            // old offer replaced here would incorrectly hide its other branches.
-            if (!previousOffer || !isEvergreenOffer(previousOffer)) {
-
-              console.log(
-                `[OFFER_REPLACEMENT] Updating old offer (${oldOfferId}) status to ${nextOldStatus}`,
-              );
-
-              await tx.merchantOffer.update({ where: { id: oldOfferId }, data: { status: nextOldStatus } });
-              console.log(`[OFFER_REPLACEMENT] ✅ Old offer saved as ${nextOldStatus}: ${oldOfferId}`);
-            }
+          if (isEvergreenOffer(newOffer)) {
+            await replaceOverlappingEvergreenBranches(tx, newOffer.merchantId, newOffer);
           }
 
           await tx.merchantOffer.update({
@@ -1076,8 +1096,11 @@ async function performApprove(queueItem: any, adminId: string, now: Date, emailW
   /**
  * Profile edit request approval (Merchant Profile Changes)
  */
-case "PROFILE_EDIT_REQUEST":
 case "PROFILE_EDIT_REQUEST": {
+  if (meta.branchId) {
+    await approveBranchLocationChange(queueItem, meta, adminId, emailWarnings);
+    break;
+  }
   console.log(`[PROFILE_EDIT_REQUEST] Starting profile edit approval...`);
   console.log(`[PROFILE_EDIT_REQUEST] Reference ID: ${queueItem.referenceId}`);
   console.log(`[PROFILE_EDIT_REQUEST] Meta:`, meta);
@@ -1355,6 +1378,46 @@ for (const field of validFields) {
     console.error("========================================");
     throw error;
   }
+}
+
+/**
+ * Apply a held branch address change. Items created before changes were held
+ * have no requestedFields: their change is already live, so there is nothing to write.
+ */
+async function approveBranchLocationChange(
+  queueItem: any,
+  meta: Record<string, any>,
+  adminId: string,
+  emailWarnings: string[],
+) {
+  const merchantId: string = queueItem.merchantId ?? queueItem.referenceId;
+  const requested = (meta.requestedFields ?? {}) as Record<string, unknown>;
+  const data: Record<string, unknown> = {};
+  for (const field of BRANCH_ADDRESS_FIELDS) {
+    if (field in requested) data[field] = requested[field] === "" ? null : requested[field];
+  }
+
+  if (Object.keys(data).length > 0) {
+    const result = await prisma.merchantBranch.updateMany({
+      where: { id: meta.branchId, merchantId, deletedAt: null },
+      data,
+    });
+    if (result.count === 0) {
+      throw new OfferApprovalValidationError("This branch no longer exists. Reject the request instead.");
+    }
+  }
+
+  emailWarnings.push(...collectEmailWarnings(await publishBusinessNotification({
+    type: 'PROFILE_UPDATED',
+    title: `Your branch "${meta.branchName}" location change was approved`,
+    message: 'The new location is now live.',
+    priority: 'NORMAL',
+    recipients: [{ role: 'merchant', id: merchantId }],
+    channels: channels('IN_APP', 'EMAIL'),
+    referenceType: 'merchant_branch',
+    referenceId: meta.branchId,
+    metadata: { approvedBy: adminId, queueItemId: queueItem.id },
+  })));
 }
 
 async function performReject(

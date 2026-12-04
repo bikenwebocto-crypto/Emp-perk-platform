@@ -1,6 +1,6 @@
-export type QueueTabKey = 'ALL'  | 'OFFER_APPROVAL' | 'COMPANY_ACTIVATION' // | 'ISSUES' | 'ALERTS' // | 'MERCHANT_APPROVAL'
+export type QueueTabKey = 'ALL'  | 'OFFER_APPROVAL' | 'MERCHANT_DEACTIVATION' | 'COMPANY_ACTIVATION' // | 'ISSUES' | 'ALERTS' // | 'MERCHANT_APPROVAL'
 
-export type EntityKind = 'MERCHANT' | 'MERCHANT_OFFER' | 'COMPANY' | 'ISSUE' | 'CSV' | 'ASSET' | 'RENEWAL_ALERT' | 'UNKNOWN'
+export type EntityKind = 'MERCHANT' | 'MERCHANT_OFFER' | 'COMPANY' | 'MERCHANT_DEACTIVATION' | 'ISSUE' | 'CSV' | 'ASSET' | 'RENEWAL_ALERT' | 'UNKNOWN'
 
 export interface QueueTypeMapping {
   displayType: string
@@ -42,6 +42,14 @@ export const QUEUE_TYPE_MAP: Record<string, QueueTypeMapping> = {
   //   entityKind: 'MERCHANT',
   //   reviewComponent: 'ProfileReview',
   // },
+
+  MERCHANT_DEACTIVATION: {
+    displayType: 'Merchant Deactivation',
+    tabCategory: 'MERCHANT_DEACTIVATION',
+    priority: 'HIGH',
+    entityKind: 'MERCHANT_DEACTIVATION',
+    reviewComponent: 'MerchantDeactivationReview',
+  },
 
   COMPANY_ACTIVATION: {
     displayType: 'Company Activation',
@@ -88,6 +96,7 @@ export const TAB_KEYS: { key: QueueTabKey; label: string; queueTypes: string[] }
   { key: 'ALL', label: 'All', queueTypes: [] },
   // { key: 'MERCHANT_APPROVAL', label: 'Merchant Applications', queueTypes: ['NEW_MERCHANT_APPLICATION', 'PROFILE_EDIT_REQUEST', 'BRANCH_EDIT_REQUEST'] },
   { key: 'OFFER_APPROVAL', label: 'Offer Approvals', queueTypes: ['FIRST_OFFER_APPROVAL', 'OFFER_REPLACEMENT'] },
+  { key: 'MERCHANT_DEACTIVATION', label: 'Deactivations', queueTypes: ['MERCHANT_DEACTIVATION'] },
   // { key: 'COMPANY_ACTIVATION', label: 'Company Activation', queueTypes: ['COMPANY_ACTIVATION'] },
   // { key: 'ISSUES', label: 'Issues', queueTypes: ['ISSUE_REVIEW', 'CSV_IMPORT'] },
   // { key: 'ALERTS', label: 'Alerts', queueTypes: ['ASSET_REVIEW'] },
@@ -119,6 +128,7 @@ export function getEntityKindFromReferenceType(referenceType?: string | null): E
   if (normalized === 'MERCHANT_OFFER' || normalized === 'OFFER') return 'MERCHANT_OFFER'
   if (normalized === 'MERCHANT') return 'MERCHANT'
   if (normalized === 'COMPANY') return 'COMPANY'
+  if (normalized === 'MERCHANT_DEACTIVATION_REQUEST') return 'MERCHANT_DEACTIVATION'
   if (normalized === 'ISSUE' || normalized === 'ISSUE_REPORT') return 'ISSUE'
   if (normalized === 'RENEWAL_ALERT' || normalized === 'RENEWAL_GAMING_ALERT') return 'RENEWAL_ALERT'
   return 'UNKNOWN'

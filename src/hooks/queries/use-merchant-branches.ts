@@ -22,7 +22,7 @@ export async function sendBranchWithEvergreenLink(
   const first = await send(data)
   if (first.res.status !== 409 || first.json?.error?.code !== 'EVERGREEN_BRANCH_LINK_REQUIRED') return first
   const link = window.confirm(
-    `${first.json.error.message}\n\nOK: link this branch now.\nCancel: keep it hidden until a replacement Evergreen covers it.`,
+    `${first.json.error.message}\n\nOK: link this branch now.\nCancel: decide later. Open the branch to pick an Evergreen, or create a new one for it.`,
   )
   return send({ ...data, evergreenLink: link ? 'LINK' : 'LATER' })
 }

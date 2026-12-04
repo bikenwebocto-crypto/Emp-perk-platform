@@ -39,11 +39,23 @@ export async function POST(request: NextRequest) {
     })
     if (existing) return error(409, 'REQUEST_PENDING', 'A deactivation request is already awaiting review')
 
+    let queueItemId: string | null = null
     const deactivation = await prisma.$transaction(async (tx) => {
       const created = await tx.merchantDeactivationRequest.create({ data: { merchantId: merchant.id, reason } })
       await createAuditLog(fromCurrentUser(user, 'MERCHANT_DEACTIVATION_REQUESTED', 'merchant_deactivation_request', created.id, {
         changes: { merchantId: merchant.id, reason },
       }), tx)
+      const queueItem = await tx.actionQueueItem.create({
+        data: {
+          type: 'MERCHANT_DEACTIVATION',
+          title: `Deactivation request: ${merchant.businessName}`.slice(0, 255),
+          description: reason ? `Reason: ${reason}` : 'The merchant asked to leave Perks & More.',
+          referenceId: created.id, referenceType: 'merchant_deactivation_request',
+          merchantId: merchant.id, status: 'PENDING', priority: 4,
+          metadata: { queueType: 'MERCHANT_DEACTIVATION', reason },
+        },
+      })
+      queueItemId = queueItem.id
       return created
     })
 
@@ -61,7 +73,7 @@ export async function POST(request: NextRequest) {
     // I-08: bell + team inbox email.
     await notifyTeam({
       email: i08MerchantLeaving({
-        merchantId: merchant.id, businessName: base.businessName, requestDate: now,
+        itemId: queueItemId, merchantId: merchant.id, businessName: base.businessName, requestDate: now,
         loggedBy: `${base.businessName} (in the app)`, removalDate,
       }),
       title: `Merchant deactivation requested: ${base.businessName}`,

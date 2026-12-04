@@ -10,9 +10,8 @@ const inStore = (branchIds: string[]) => ({
   redemptionType: 'VIRTUAL_CARD_AUTO_VERIFY',
   configuration: { channel: 'IN_STORE', allBranches: false, branchIds },
 })
-const online = { id: 'red', redemptionType: 'ONLINE_CODE', configuration: { channel: 'ONLINE' } }
 
-const evergreen = (id: string, redemption: ReturnType<typeof inStore> | typeof online) => ({
+const evergreen = (id: string, redemption: ReturnType<typeof inStore>) => ({
   id,
   title: id,
   isForever: true,
@@ -41,12 +40,6 @@ describe('branch-scoped Evergreen hand-over', () => {
   it('retires an Evergreen whose branches are all taken over', async () => {
     const tx = fakeTx([evergreen('old', inStore(['a']))])
     await replaceOverlappingEvergreenBranches(tx as never, 'm', evergreen('new', inStore(['a', 'b'])))
-    expect(tx.merchantOffer.update).toHaveBeenCalledWith({ where: { id: 'old' }, data: { status: 'REPLACED' } })
-  })
-
-  it('retires an Online-only Evergreen that is explicitly replaced', async () => {
-    const tx = fakeTx([evergreen('old', online)])
-    await replaceOverlappingEvergreenBranches(tx as never, 'm', evergreen('new', online), 'old')
     expect(tx.merchantOffer.update).toHaveBeenCalledWith({ where: { id: 'old' }, data: { status: 'REPLACED' } })
   })
 })
